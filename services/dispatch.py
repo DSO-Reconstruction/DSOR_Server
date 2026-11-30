@@ -27,6 +27,7 @@ from dso_server.protocol.quest_protocol import (
 from dso_server.runtime.transport import Session
 from dso_server.protocol.daily_challenge_protocol import DAILY_CHALLENGE_SELECTION_COMMAND
 from dso_server.protocol.item_customization_protocol import APPLY_ITEM_CUSTOMIZATION_COMMAND
+from dso_server.protocol.respawn_protocol import QUICK_RESURRECT_GROUP_MEMBER_COMMAND
 from dso_server.protocol.ranking_protocol import RANKING_REQUEST_COMMANDS
 from dso_server.protocol.wanted_thief_protocol import (
     GET_WANTED_THIEF_INFO_COMMAND, ACCEPT_WANTED_THIEF_MISSION_COMMAND,
@@ -544,6 +545,11 @@ class DispatchService:
                 self._handle_map_travel(s, payload)
             elif command_id == 0x0062:
                 self._handle_respawn(s, payload)
+            elif command_id == QUICK_RESURRECT_GROUP_MEMBER_COMMAND:
+                from dso_server.services.group_resurrection import (
+                    handle_quick_resurrect_group_member,
+                )
+                handle_quick_resurrect_group_member(self, s, payload)
             elif command_id == USE_TRAVEL_ITEM_COMMAND:
                 self._handle_use_travel_item(s, payload)
             elif command_id == ACTIVE_EVENTS_COMMAND:

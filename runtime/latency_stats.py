@@ -37,6 +37,7 @@ COMMAND_NAMES = {
     0x005F: "move",
     0x0061: "travel",
     0x0062: "respawn",
+    0x0123: "quick-resurrect-group-member",
     0x0064: "pickup-item",
 }
 

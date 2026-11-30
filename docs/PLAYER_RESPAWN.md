@@ -130,3 +130,23 @@ real monster lethals and command dispatch, including the strict map/session
 locks, corpse lifetime, payments, destinations, and rollback. Combat guards
 are covered in `tests/test_local_combat_state.py`; hub and arena behavior is
 covered in `tests/test_hub_travel.py` and `tests/test_pvp_matchmaking.py`.
+
+## Quick resurrection of a group member
+
+`QuickResurrectGroupMemberCommand` (291, `0x0123`) is sent by the group frame
+with one field: the dead member's remote actor id (constructor `0x140974d34`,
+serializer `0x14098bb28`, decoder `0x1409848e0`; client requests carry no
+trailing actor context). `services/group_resurrection.py` accepts it when the
+rescuer is alive, both characters are in the same group and map instance, the
+target is dead, and the rescuer holds a `ResurrectionItem`
+(`misc_resurrect_partymember_01`, Spiritstone, `HealthRestoreInstant` 80).
+The member revives through the death dialog's same-spot path
+(`_perform_respawn`) without the respawn price and with 80% of maximum health;
+one stone is consumed only after the revival is published. Every other case
+is refused without consuming the item.
+
+`ResurrectCommand` (110) is the server-to-client counterpart for the
+consent dialog (`ResurrectDialogWidget`): target id (`u32`), a second `u32`,
+and a state byte that must be 1, followed by the rescuer's actor wrapper
+(decoder `0x140984e90`). The server does not send it yet: the quick path
+revives directly. Tests: `tests/test_group_resurrection.py`.
