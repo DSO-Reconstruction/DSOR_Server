@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sqlite3
+from typing import Iterable
 
 from dso_server.runtime import resident_content
 from dso_server.protocol.inventory_codec import InventoryInfo
@@ -16,12 +18,38 @@ MAX_BANK_STORAGE_SLOTS = 280
 MAX_BANK_STORAGE_UPGRADE = 55
 
 
+SKIN_UNLOCKS_ALL = "all"
+SKIN_UNLOCKS_COLLECTED = "collected"
+
+
+def skin_unlock_mode() -> str:
+    """``DSO_SKIN_UNLOCKS``: ``all`` (default) or ``collected``.
+
+    ``all`` keeps the local default: every visible class skin is offered in
+    the Customization window for free. ``collected`` follows retail, whose
+    ``ItemCustomizationInfo`` lists only the skins a character unlocked: looks
+    of equipment it has held, used skin consumables and bought skins.
+    """
+
+    value = os.environ.get("DSO_SKIN_UNLOCKS", SKIN_UNLOCKS_ALL).strip().casefold()
+    return SKIN_UNLOCKS_COLLECTED if value == SKIN_UNLOCKS_COLLECTED else SKIN_UNLOCKS_ALL
+
+
+def collected_skins_only() -> bool:
+    return skin_unlock_mode() == SKIN_UNLOCKS_COLLECTED
+
+
 def load_skin_unlock_customizations(
     static_database_path: str | Path,
     *,
     class_name: str,
+    owned: Iterable[str] | None = None,
 ) -> tuple[ItemCustomization, ...]:
-    """Build the client's transmog offer list for one character class."""
+    """Build the client's transmog offer list for one character class.
+
+    ``owned`` limits the list to those skins (retail ``collected`` mode);
+    ``None`` offers every visible class skin.
+    """
 
     class_name = str(class_name).strip().lower()
     database = sqlite3.connect(
@@ -41,8 +69,10 @@ def load_skin_unlock_customizations(
     # The transmog manager consumes these records as skin offers. Supplying
     # the skin resource in both string fields seeds the offer and its matching
     # customization entry without fabricating inventory items.
+    allowed = None if owned is None else {str(skin) for skin in owned}
     return tuple(
         ItemCustomization(str(row[0]), str(row[0])) for row in rows
+        if allowed is None or str(row[0]) in allowed
     )
 
 

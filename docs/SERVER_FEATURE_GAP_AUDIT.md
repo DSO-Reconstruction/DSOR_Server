@@ -234,15 +234,21 @@ unlocked list). Some authored `pw_difficulty_*`/`kill_defeat_mortis_*` targets
 remain unreachable with current content (PW Mortis spawns use a template Name,
 no difficulty-10 access row). Tests: `tests/test_achievement_sources.py`.
 
-**Deferred by decision — skin catalog enforcement:** initialization still
-sends every visible class skin in `ItemCustomizationInfo`, so all skins stay
-usable for free. The collected set (`unlocked_skins`) only drives the
-UnlockSkin achievements. Enforcing it later means: send the collected set at
-init (`services/player_init_world.py`), validate apply-skin requests, add the
-SkinConsumable use path with `ItemCustomizationUpdate` (bool + atom) and the
-`skinAlreadyUnlocked` message, answer skin purchases (304 skins have an
-`OfferId`) with `SkinPurchaseResponse`, and grant skin rewards
-(`veteran_level_02` lists SkinConsumables with ItemAmount 0).
+**Skin catalog enforcement (opt-in):** the default still sends every visible
+class skin in `ItemCustomizationInfo`, so all skins stay usable for free.
+`DSO_SKIN_UNLOCKS=collected` follows retail instead
+(`services/skin_unlock_items.py`): initialization and the post-apply refresh
+list only the collected set plus the looks of held items; a newly collected
+look is sent live as `ItemCustomizationUpdate` (321: presence bool + skin atom,
+native decoder `0x140a9fda8`), which the client adds and toasts from level 10;
+an apply request may name only an owned skin, or a locked skin with an
+authored `ApplyPriceRC`, which the existing pricing charges and which then
+joins the collection. In both modes a `SkinConsumable` (683 rows) used from
+the bag unlocks its `EquipmentSkinId` and is consumed once; an owned skin or
+another class's skin is refused without consuming it (the client has its own
+`skinAlreadyUnlocked` text). Still open: shop-offer purchases answered with
+`SkinPurchaseResponse` and skin rewards (`veteran_level_02` lists
+SkinConsumables with ItemAmount 0). Tests: `tests/test_skin_unlocks.py`.
 
 Remaining sources: those 75 unspecified Kill targets, one HighScoreRanking
 definition, nine UnlockSkin definitions requiring authoritative skin ownership,

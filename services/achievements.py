@@ -543,6 +543,10 @@ class AchievementService:
         changes = self._achievement_feed(s, "unlockskin", (), progress=total)
         if added:
             _log(f"collected {len(added)} skin(s), {total} in total")
+            from dso_server.gameplay.skin_unlocks import collected_skins_only
+            if collected_skins_only():
+                from dso_server.services.skin_unlock_items import send_skin_unlocks
+                send_skin_unlocks(s, added, label="skin-collected")
             if not changes:
                 CharacterService._request_account_save(s, "skins collected")
 

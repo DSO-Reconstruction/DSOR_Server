@@ -39,7 +39,7 @@ from dso_server.protocol.gameplay_protocol import (
     encode_actors_enter_vicinity_batch,
 )
 from dso_server.protocol.skill_book_protocol import skill_book_snapshot
-from dso_server.gameplay.skin_unlocks import load_skin_unlock_customizations
+from dso_server.services.skin_unlock_items import offered_customizations
 from dso_server.gameplay import pvp_arena_rules
 from dso_server.gameplay.stickerbook_state import stickerbook_info_entries
 from dso_server.gameplay.local_map_state import (
@@ -979,9 +979,8 @@ class PlayerInitializationWorldService:
             quest_log=CharacterService._quest_log_info(self, s),
             chapter_progress=CharacterService._quest_chapter_progress(self, s),
             timed_challenges=CharacterService._daily_challenge_initialization_info(self, s),
-            item_customizations=load_skin_unlock_customizations(
-                self.static_database_path,
-                class_name=class_name,
+            item_customizations=offered_customizations(
+                self, s, class_name,
             ),
             special_offer=(
                 daily_login_offers(
