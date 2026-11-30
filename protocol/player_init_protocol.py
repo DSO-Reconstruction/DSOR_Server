@@ -79,6 +79,7 @@ CLEAR_DUNGEON_INFO_COMMAND = command_id(
 TALENT_CATEGORY_POINTS_INFO_COMMAND = command_id("Talents::TalentCategoryPointsInfoCommand", 0x011A)
 TALENT_SELECTION_INFO_COMMAND = command_id("TalentSelectionInfoCommand", 0x011B)
 ITEM_CUSTOMIZATION_INFO_COMMAND = command_id("Commands::ItemCustomizationInfoCommand", 0x0140)
+ITEM_CUSTOMIZATION_UPDATE_COMMAND = command_id("Commands::ItemCustomizationUpdateCommand", 0x0141)
 STICKERBOOK_INFO_COMMAND = command_id("Commands::StickerbookInfoCommand", 0x012F)
 STICKERBOOK_ITEM_INFO_COMMAND = command_id("Commands::StickerbookItemInfoCommand", 0x0130)
 RECIPE_BOOK_INFO_COMMAND = command_id("Commands::RecipeBookInfoCommand", 0x0137)
@@ -467,6 +468,19 @@ class ItemCustomization:
 @dataclass(frozen=True)
 class ItemCustomizationInfo:
     customizations: tuple[ItemCustomization, ...]
+
+
+@dataclass(frozen=True)
+class ItemCustomizationUpdate:
+    """One newly unlocked transmog skin (``Ptr<ItemCustomization>``).
+
+    Native decoder ``0x140a9fda8``: a presence bool, then the skin atom read
+    into the object's +0x18. ``HandleItemCustomizationUpdateCommand``
+    (``0x1401d00a0``) adds it to the player's customization set when absent
+    and, from level 10, shows the skin-unlocked notification.
+    """
+
+    skin_id: str | None
 
 
 @dataclass(frozen=True)
@@ -1210,6 +1224,22 @@ def _write_item_customization_info_body(
         writer.write_bool(customization.skin_id is not None)
         if customization.skin_id is not None:
             writer.write_string(customization.skin_id)
+
+
+def _read_item_customization_update_body(
+    reader: BitReader,
+) -> ItemCustomizationUpdate:
+    return ItemCustomizationUpdate(
+        reader.read_string() if reader.read_bool() else None
+    )
+
+
+def _write_item_customization_update_body(
+    writer: BitWriter, value: ItemCustomizationUpdate
+) -> None:
+    writer.write_bool(value.skin_id is not None)
+    if value.skin_id is not None:
+        writer.write_string(value.skin_id)
 
 
 def _read_stickerbook_info_body(reader: BitReader) -> StickerbookInfo:
@@ -2111,6 +2141,7 @@ _BODY_READERS = {
     COMMAND_0173: _read_command_0173_body,
     STATUS_EFFECT_COMMAND: _read_status_effect_body,
     ITEM_CUSTOMIZATION_INFO_COMMAND: _read_item_customization_info_body,
+    ITEM_CUSTOMIZATION_UPDATE_COMMAND: _read_item_customization_update_body,
     INVENTORY_INFO_COMMAND: read_inventory_info_body,
     CRAFTING_RESULT_COMMAND: _read_crafting_result_body,
     STICKERBOOK_INFO_COMMAND: _read_stickerbook_info_body,
@@ -2170,6 +2201,7 @@ _BODY_WRITERS = {
     COMMAND_0173: _write_command_0173_body,
     STATUS_EFFECT_COMMAND: _write_status_effect_body,
     ITEM_CUSTOMIZATION_INFO_COMMAND: _write_item_customization_info_body,
+    ITEM_CUSTOMIZATION_UPDATE_COMMAND: _write_item_customization_update_body,
     INVENTORY_INFO_COMMAND: write_inventory_info_body,
     CRAFTING_RESULT_COMMAND: _write_crafting_result_body,
     STICKERBOOK_INFO_COMMAND: _write_stickerbook_info_body,

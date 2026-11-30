@@ -1618,6 +1618,9 @@ class InventoryMapService:
             from dso_server.services.membership_items import handle_membership_item_use
             if handle_membership_item_use(self, s, action.item_id):
                 return
+            from dso_server.services.skin_unlock_items import handle_skin_consumable_use
+            if handle_skin_consumable_use(self, s, action.item_id):
+                return
             inventory_item = next(
                 (
                     candidate

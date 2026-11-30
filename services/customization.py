@@ -34,7 +34,9 @@ from dso_server.protocol.player_init_protocol import (
     CURRENCY_CHANGED_COMMAND, ITEM_CUSTOMIZATION_INFO_COMMAND,
     MESSAGE_COMMAND, ItemCustomizationInfo,
 )
-from dso_server.gameplay.skin_unlocks import load_skin_unlock_customizations
+from dso_server.services.skin_unlock_items import (
+    collect_skins, offered_customizations, validate_skin_requests,
+)
 from dso_server.services.admin_effects import (
     ADMIN_EFFECTS, matching_admin_effects, limited_admin_speed_entries,
 )
@@ -560,6 +562,7 @@ class CustomizationService:
                     or s.gameplay_character is None):
                 raise ValueError('customization requires initialized player state')
             previous_currency = s.gameplay_currency_state
+            purchased_skins = validate_skin_requests(self, s, changes)
             mutation, currency, items = apply_item_customizations(
                 s.gameplay_inventory, s.gameplay_currency_state, changes,
                 database_path=self.static_database_path,
@@ -630,11 +633,10 @@ class CustomizationService:
             CLASS_NAMES.get(int(character.class_id), "mage")
             if character is not None else "mage"
         )
+        if purchased_skins:
+            collect_skins(self, s, purchased_skins, reason="skin purchased")
         customization_info = ItemCustomizationInfo(
-            load_skin_unlock_customizations(
-                self.static_database_path,
-                class_name=class_name,
-            )
+            offered_customizations(self, s, class_name)
         )
         s.send_reliable_ordered(
             encode_server_command_batch((
