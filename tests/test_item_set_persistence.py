@@ -225,3 +225,28 @@ def test_terminal_death_after_restore_cannot_resurrect_saved_occurrences(wearer)
     server.account_store.put(saved, flush=True)
     rejoined, _ = initialize(server)
     assert not running(rejoined)
+
+
+def test_map_world_init_preserves_restored_set_occurrences_and_sends_them_on_wire(wearer):
+    server, session = wearer
+    trigger(session, 4)
+    before = running(session)
+    server.account_store.put(save(server, session), flush=True)
+    restored, state = initialize(server)
+    world = server._load_initialization_world(restored, state)
+    after = running(restored)
+    assert set(after) == set(before)
+    assert {name: (entry.stack_index, entry.values) for name, entry in after.items()} == {
+        name: (entry.stack_index, entry.values) for name, entry in before.items()
+    }
+    resaved = save(server, restored)
+    assert set(resaved.status_effect_names.values()) >= set(before)
+    from dso_server.protocol.player_init_protocol import STATUS_EFFECT_COMMAND
+    commands = server._build_initialization_commands(restored, state, world)
+    wire_ids = {
+        int(entry.effect_id)
+        for command in commands
+        if command.command_id == STATUS_EFFECT_COMMAND
+        for entry in getattr(command.value, "entries", ())
+    }
+    assert {entry.effect_id for entry in before.values()} <= wire_ids

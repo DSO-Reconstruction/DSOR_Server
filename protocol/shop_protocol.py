@@ -834,37 +834,24 @@ def load_shop_offers(
         # items at the very end of the shop list.
         offers = cms_offers + offers
         if endgame_vendor_stock_enabled() and str(shop["Id"]).casefold().startswith("smith_hub"):
-            # The local smith is the class-filtered source for the current
-            # Mythic equipment, both mythic Dragan set versions, the
-            # class-specific Crimson Tide (CE2026) set, plus unique belts and
-            # weapon modifiers. Items are generated at level 145 with their
-            # strongest supported socket layout, 100% enchantment rolls, and
-            # maximum base values; no static.db4 rows are rewritten.
+            # The local smith stocks all class-compatible Mythic, Set, and
+            # Unique equipment items (plus shared empty-class items) at level
+            # 145 with their strongest supported socket layout, 100%
+            # enchantment rolls, and maximum base values; no static.db4 rows
+            # are rewritten.
             equipment_rows = database.execute(
                 "SELECT Id,DefaultRarity,CharClass,SlotType,ItemCategory,"
                 "MaxSocketCount,IconBrush,IconConfiguration "
                 "FROM _Template_Item WHERE MinDropLevel<=145 "
-                "AND MaxDropLevel>=145 AND ("
-                "(DefaultRarity='Mythic' AND lower(CharClass)=? "
+                "AND MaxDropLevel>=145 "
+                "AND DefaultRarity IN ('Mythic','Set','Unique') "
                 "AND ItemCategory IN ('Armor','Weapon','SmallWeapon',"
-                "'Jewelry','OffenseBackitem','DefenseBackitem')) OR "
-                "(DefaultRarity='Set' AND lower(CharClass)=? "
-                "AND lower(Id) LIKE '%mythic%dragan%' "
-                "AND ItemCategory IN ('Armor','Weapon','SmallWeapon',"
-                "'Jewelry','OffenseBackitem','DefenseBackitem')) OR "
-                "(DefaultRarity='Set' AND lower(CharClass)=? "
-                "AND lower(Id) LIKE 'ce2026_%' "
-                "AND ItemCategory IN ('Armor','Weapon','SmallWeapon',"
-                "'Jewelry','OffenseBackitem','DefenseBackitem')) OR "
-                "(DefaultRarity='Unique' AND ("
-                "(lower(SlotType) LIKE '%beltslot%' AND "
-                "(lower(CharClass)=? OR coalesce(CharClass,'')='')) OR "
-                "(ItemCategory='WeaponModifier' AND lower(CharClass)=?)))"
-                ") ORDER BY Id",
-                (
-                    class_name, class_name, class_name, class_name,
-                    class_name,
-                ),
+                "'Jewelry','OffenseBackitem','DefenseBackitem',"
+                "'WeaponModifier','Orb','Book','Shield','OffenseShield',"
+                "'DefenseQuiver','OffenseQuiver','Absorber','Wrench') "
+                "AND (lower(CharClass)=? OR coalesce(CharClass,'')='') "
+                "ORDER BY DefaultRarity, Id",
+                (class_name,),
             ).fetchall()
             present_items = {offer.item_id for offer in offers}
             for item in equipment_rows:
@@ -880,6 +867,14 @@ def load_shop_offers(
                     "OffenseBackitem": "Cloak",
                     "DefenseBackitem": "Cloak",
                     "WeaponModifier": "Armor",
+                    "Orb": "OneHand",
+                    "Book": "OneHand",
+                    "Shield": "OneHand",
+                    "OffenseShield": "OneHand",
+                    "DefenseQuiver": "OneHand",
+                    "OffenseQuiver": "OneHand",
+                    "Absorber": "OneHand",
+                    "Wrench": "OneHand",
                 }.get(str(item["ItemCategory"]), "TwoHand"
                     if "LeftHandSlot" in slot_types else "OneHand")
                 category = OFFER_CATEGORY_IDS[category_name]

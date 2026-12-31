@@ -785,7 +785,18 @@ class PlayerInitializationWorldService:
             except Exception:
                 s.gameplay_announced_npc_actor_ids = set()
             s.gameplay_projectile_timers.clear()
-            s.gameplay_runtime_status_effects.clear()
+            tracked_programs = getattr(s, "gameplay_item_set_programs", None) or {}
+            if tracked_programs and not pvp_arena_rules.arena_active(
+                getattr(s, "gameplay_map", "")
+            ):
+                s.gameplay_runtime_status_effects = {
+                    instance_id: value
+                    for instance_id, value
+                    in s.gameplay_runtime_status_effects.items()
+                    if instance_id in tracked_programs
+                }
+            else:
+                s.gameplay_runtime_status_effects.clear()
             s.gameplay_victim_status_effect_instances.clear()
             s.gameplay_effect_cast_applications = {}
             s.gameplay_chase_generation += 1
@@ -1037,9 +1048,9 @@ class PlayerInitializationWorldService:
             achievements=CharacterService._achievement_init_info(self, s),
             persistent_status_effects=(
                 tuple(
-                    s.gameplay_persistent_status_effects[key]
+                    state.persistent_status_effects[key]
                     for key in sorted(
-                        s.gameplay_persistent_status_effects
+                        state.persistent_status_effects
                     )
                 )
                 + tuple(
