@@ -73,6 +73,7 @@ def recover_command_ids(exe_path: Path) -> dict[str, dict]:
 
     candidate_targets = [
         # (registration function, allocator thunk, inherited actor stubs)
+        (0x140CF4CBC, 0x140CF4CF4, (0x140A8E6B4, 0x140A8E6F0)),  # release261_243
         (0x140CF19FC, 0x140CF1A34, (0x140A8B3FC, 0x140A8B438)),  # release261_222
         (0x140CF114C, 0x140CF1184, (0x140A8AA04, 0x140A8AA40)),  # release261_220/221
         (0x140CF100C, 0x140CF1044, (0x140A8AA04, 0x140A8AA40)),  # release261_219
@@ -264,7 +265,7 @@ def main() -> int:
     parser.add_argument(
         "--json",
         type=Path,
-        default=Path("docs") / "command_ids_rel261_222.json",
+        default=Path("docs") / "command_ids_rel261_243.json",
         help="Output JSON file path",
     )
     parser.add_argument(

@@ -573,12 +573,15 @@ def load_shop_offers(
             event_id = str(event_id).strip().casefold()
             if event_id in active_events:
                 return True
-            # Some event shop offers are gated by a dedicated offer template
-            # (for example ``dragan_event_03_offer_attire``), while the event
-            # schedule activates only its parent (``dragan_event_03``).
-            # Treat these offer-only child IDs as active with their parent.
+            # Some event shop offers are gated by a dedicated child ID
+            # (for example ``dragan_event_03_offer_attire`` or
+            # ``premium_day_01_category_01``), while the event schedule
+            # activates only its parent (``dragan_event_03`` /
+            # ``premium_day_01``). Treat these child IDs as active with their
+            # parent.
             if any(
                 event_id.startswith(f"{active_event}_offer_")
+                or event_id.startswith(f"{active_event}_category_")
                 for active_event in active_events
             ):
                 return True

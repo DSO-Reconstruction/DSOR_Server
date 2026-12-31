@@ -560,9 +560,10 @@ def test_health_globes_drop_from_most_kills_and_always_from_elites():
     monster = SimpleNamespace(rank_kind="monster", health_event_loot_lists="0.0,healthglobe_01")
     guardian = SimpleNamespace(rank_kind="guardian", health_event_loot_lists="0.0,healthglobe_20")
     minion = SimpleNamespace(rank_kind="monster", health_event_loot_lists="")
-    assert _health_drops(monster, _Roll(0.59)) == ["healthglobe_singleTarget"]
-    assert _health_drops(monster, _Roll(0.61)) == []
-    assert _health_drops(guardian, _Roll(0.999)) == ["healthglobe_singleTarget"]
+    assert _health_drops(monster, _Roll(0.14)) == ["healthglobe_singleTarget"]
+    assert _health_drops(monster, _Roll(0.16)) == []
+    assert _health_drops(guardian, _Roll(0.49)) == ["healthglobe_singleTarget"]
+    assert _health_drops(guardian, _Roll(0.51)) == []
     assert _health_drops(minion, _Roll(0.0)) == []
 
 

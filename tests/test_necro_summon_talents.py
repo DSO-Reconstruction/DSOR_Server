@@ -168,3 +168,108 @@ def test_owner_mastery_penetration_applies_to_casts_and_nether_tag(combat):
     modified = combat._modified_player_skill_geometry(geometry, sources)
     assert modified.damage_modifier > geometry.damage_modifier
     assert damage_type_ids("NetherMagic") == (4,)
+
+
+def test_boneprison_talent_03_01_applies_skill_hit_frame(combat):
+    skill_index = _row("_Template_Skill", "BonePrison")
+    base = combat._load_player_skill_geometry(skill_index)
+    assert base.hit_frame == 15
+    modified = combat._modified_player_skill_geometry(
+        base, (_source("necro_talent_skill_cat_03_01"),),
+    )
+    assert modified.hit_frame == 1
+
+
+def test_bonespikes_talent_01_02_bounces_via_impact_child_spawn(combat):
+    from types import SimpleNamespace
+    from dso_server.gameplay.local_combat_state import PendingPlayerHit
+    from dso_server.services.player_projectiles import PlayerProjectileService
+
+    skill_index = _row("_Template_Skill", "BoneSpikes")
+    base = combat._load_player_skill_geometry(skill_index)
+    modified = combat._modified_player_skill_geometry(
+        base, (_source("necro_talent_skill_cat_01_02"),),
+    )
+    assert modified.impact_child_spawn == "necro_bonespikes_bullet_child"
+    assert modified.impact_child_spawn_count == 1
+    assert modified.reproduction_count == 2
+
+    combat.monster_positions = {
+        101: (0.0, 0.0, 0.0),
+        102: (3.0, 0.0, 0.0),
+        103: (6.0, 0.0, 0.0),
+        104: (20.0, 0.0, 0.0),
+    }
+    combat.monster_health = {101: 100, 102: 100, 103: 100, 104: 100}
+    combat.pending_runtime_player_hits = {}
+
+    class _FakeTimer:
+        def __init__(self, delay, fn, args=()):
+            self.delay = delay
+            self.fn = fn
+            self.args = args
+            self.daemon = False
+            self.started = False
+            self.cancelled = False
+        def start(self):
+            self.started = True
+        def cancel(self):
+            self.cancelled = True
+
+    import threading
+    session = SimpleNamespace(
+        connected=True,
+        flow_lock=threading.Lock(),
+        gameplay_chase_generation=7,
+        gameplay_combat_state=combat,
+        gameplay_projectile_timers={},
+        gameplay_deadline_timer=lambda d, fn, args=(): _FakeTimer(d, fn, args),
+        _impact_child_chains={},
+    )
+    pending = PendingPlayerHit(
+        cast_id=42, target_actor_id=101, skill_index=skill_index,
+        due_at=0.0, impact_tick=10, distance=1.0, travel_distance=1.0,
+        emit_delay=0.0, victim_status_effects=(), source_actor_id=1,
+        impact_index=0, player_minimum_damage=10.0, player_maximum_damage=12.0,
+    )
+    resolution = SimpleNamespace(
+        target_actor_id=101, position=(0.0, 0.0, 0.0),
+    )
+    orig_sources = PlayerProjectileService
+    from dso_server.runtime import context as runtime_context
+    prev_cs = runtime_context.CharacterService
+    class _Shim:
+        @staticmethod
+        def _active_skill_modifier_sources(_s):
+            return (_source("necro_talent_skill_cat_01_02"),)
+        _resolve_player_projectile = staticmethod(lambda *a, **k: None)
+        _enqueue_impact_child_bounce = staticmethod(
+            PlayerProjectileService._enqueue_impact_child_bounce
+        )
+    import dso_server.services.player_projectiles as pp_mod
+    old_pp_cs = pp_mod.CharacterService
+    pp_mod.CharacterService = _Shim
+    try:
+        PlayerProjectileService._schedule_impact_child_bounces(
+            session, combat, 7, 1, ((pending, resolution),),
+        )
+        assert len(combat.pending_runtime_player_hits) == 1
+        key1, child1 = next(iter(combat.pending_runtime_player_hits.items()))
+        assert child1.target_actor_id == 102
+        assert child1.motion_type == "Homing"
+        assert session._impact_child_chains[key1][2] == 1  # 1 bounce left
+
+        # Resolve bounce 1 hitting 102 -> should chain to 103 with 0 bounces left
+        res2 = SimpleNamespace(target_actor_id=102, position=(3.0, 0.0, 0.0))
+        PlayerProjectileService._schedule_impact_child_bounces(
+            session, combat, 7, 1, ((child1, res2),),
+        )
+        assert len(combat.pending_runtime_player_hits) == 2
+        keys_sorted = sorted(combat.pending_runtime_player_hits)
+        key2 = keys_sorted[-1]
+        child2 = combat.pending_runtime_player_hits[key2]
+        assert child2.target_actor_id == 103
+        assert key2 not in session._impact_child_chains  # last bounce
+    finally:
+        pp_mod.CharacterService = old_pp_cs
+        runtime_context.CharacterService = prev_cs

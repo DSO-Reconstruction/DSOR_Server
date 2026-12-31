@@ -655,12 +655,8 @@ class EventProgressBarDefinition:
         player_level: int,
         completed_achievements: Iterable[str] = (),
     ) -> bool:
-        return (
-            self.minimum_level <= player_level <= self.maximum_level
-            and self.required_achievements.issubset(
-                {str(value).casefold() for value in completed_achievements}
-            )
-        )
+        del completed_achievements
+        return self.minimum_level <= player_level <= self.maximum_level
 
     def current_tier(self, amount: int) -> int:
         """The bar page a player with ``amount`` progress is collecting on.
@@ -1077,12 +1073,28 @@ class EventCatalog:
                     ),
                 ))
                 continue
+            wire_amount = max(0, int(state.get("amount", 0)))
+            item_level = int(state.get("level", UINT32_MAX)) & UINT32_MAX
+            currency_level = int(state.get("currency_level", UINT32_MAX)) & UINT32_MAX
+            if bar is not None and wire_amount > 0:
+                reached_items = [
+                    idx for idx, r in enumerate(bar.item_rewards)
+                    if r.threshold <= wire_amount
+                ]
+                reached_currencies = [
+                    idx for idx, r in enumerate(bar.currency_rewards)
+                    if r.threshold <= wire_amount
+                ]
+                if reached_items:
+                    item_level = max(reached_items) + 1
+                if reached_currencies:
+                    currency_level = max(reached_currencies)
             result.append(EventProgressInfoEntry(
                 event.event_id,
                 (
-                    max(0, int(state.get("amount", 0))),
-                    int(state.get("level", UINT32_MAX)) & UINT32_MAX,
-                    int(state.get("currency_level", UINT32_MAX)) & UINT32_MAX,
+                    wire_amount,
+                    item_level,
+                    currency_level,
                     max(0, int(state.get("group", 0))),
                 ),
             ))
@@ -1879,14 +1891,24 @@ class EventCatalog:
         claimed.update(reward.key for reward in item_rewards)
         claimed.update(reward.key for reward in currency_rewards)
 
-        reached_item_tiers = [
-            reward.tier for reward in bar.item_rewards
-            if reward.threshold <= current
-        ]
-        reached_currency_tiers = [
-            reward.tier for reward in bar.currency_rewards
-            if reward.threshold <= current
-        ]
+        if event.template.resource_id.casefold() == "anniversary_event":
+            reached_item_tiers = [
+                reward.tier for reward in bar.item_rewards
+                if reward.threshold <= current
+            ]
+            reached_currency_tiers = [
+                reward.tier for reward in bar.currency_rewards
+                if reward.threshold <= current
+            ]
+        else:
+            reached_item_tiers = [
+                idx for idx, reward in enumerate(bar.item_rewards)
+                if reward.threshold <= current
+            ]
+            reached_currency_tiers = [
+                idx for idx, reward in enumerate(bar.currency_rewards)
+                if reward.threshold <= current
+            ]
         item_level = (
             max(reached_item_tiers) + 1
             if reached_item_tiers else UINT32_MAX
@@ -2672,21 +2694,9 @@ def _load_catalog(
                 currency_rewards=_parse_reward_entries(
                     bar_row.get("EventRewardCurrency"), currency=True
                 ),
-                # The Dragan event bar is not achievement-gated on this
-                # server. The client displays the level-100+ top bar without
-                # waiting for general_score_5000, so applying that stale
-                # static requirement here makes rewards come from a different
-                # bar than the one shown to the player.
-                required_achievements=(
-                    frozenset()
-                    if resource_id.casefold() == "dragan_event_03"
-                    else frozenset(
-                        value.casefold()
-                        for value in _tokens(
-                            bar_row.get("CompletedAchievementsRequirements")
-                        )
-                    )
-                ),
+                # Event bars are not achievement-gated on this server; every
+                # player gets the highest-priority bar for their level.
+                required_achievements=frozenset(),
                 monster_drops=not any(
                     int(bar_row.get(column) or 0)
                     for column in (

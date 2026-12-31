@@ -475,6 +475,36 @@ def load_sticker_upgrade(
     )
 
 
+@lru_cache(maxsize=1024)
+def _load_sticker_higher_tiers_cached(
+    static_database_path: Path,
+    resource_id: str,
+) -> tuple[str, ...]:
+    with _open_read_only(static_database_path) as database:
+        for row in database.execute(
+            "SELECT Items, RarityUpgradeItems "
+            "FROM _Template_StickerbookItem WHERE IsLive<>0"
+        ):
+            stages = _rarity_upgrade_stages(
+                row["Items"], row["RarityUpgradeItems"]
+            )
+            for index, (current, _current_cost) in enumerate(stages[:-1]):
+                if current == str(resource_id):
+                    return tuple(target for target, _cost in stages[index + 1 :])
+    return ()
+
+
+def load_sticker_higher_tiers(
+    static_database_path: str | Path,
+    resource_id: str,
+) -> tuple[str, ...]:
+    """Return authored rarity tiers above ``resource_id`` in ascending order."""
+
+    return _load_sticker_higher_tiers_cached(
+        Path(static_database_path), str(resource_id)
+    )
+
+
 def load_sticker_definition(
     static_database_path: str | Path,
     resource_or_item_id: str,

@@ -442,12 +442,12 @@ class PlayerResourceService:
         energy = len(nearby_positions) * max(0, int(energy_per_death))
         for _position in nearby_positions:
             if active_archer and archer_node and random.random() < 0.20:
-                energy += 1
+                energy += 2
             if master_rank and random.random() < min(
                 0.50, 0.10 + 0.10 * (master_rank - 1)
             ):
-                # Each successful proc is another one-energy Soul Sphere.
-                energy += 1
+                # Each successful proc grants 2 extra Soul Energy.
+                energy += 2
         return energy
 
     @staticmethod
@@ -1126,7 +1126,13 @@ class PlayerResourceService:
                 s, "essence depleted", flush=True
             )
         else:
-            CharacterService._request_account_save(s, "essence consumed")
+            # Debounce frequent per-cast essence writes; depletion, map
+            # changes, and the periodic player DB flush still persist promptly.
+            now = time.perf_counter()
+            last_save = float(getattr(s, "_last_essence_save_at", 0.0) or 0.0)
+            if now - last_save >= 5.0:
+                s._last_essence_save_at = now
+                CharacterService._request_account_save(s, "essence consumed")
         return True
 
     @staticmethod

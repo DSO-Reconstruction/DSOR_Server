@@ -165,7 +165,14 @@ class PlayerCombatService(PlayerCastTimingService):
         skipped unreliable movement frame can never strand the viewer forever.
         """
 
-        now = time.perf_counter()
+        wall_now = time.perf_counter()
+        received_at = getattr(s, "current_message_received_at", None)
+        # Anchor hit timing to when the cast packet actually arrived (capped
+        # to 0.5 s in the past) so ingress queueing does not delay impact.
+        now = (
+            max(wall_now - 0.5, min(wall_now, float(received_at)))
+            if isinstance(received_at, (int, float)) else wall_now
+        )
         with s.flow_lock:
             if s.gameplay_combat_state is not combat:
                 return
@@ -292,7 +299,14 @@ class PlayerCombatService(PlayerCastTimingService):
             s, "skills", "regularskills"
         ):
             return
-        now = time.perf_counter()
+        wall_now = time.perf_counter()
+        received_at = getattr(s, "current_message_received_at", None)
+        # Anchor hit timing to when the cast packet actually arrived (capped
+        # to 0.5 s in the past) so ingress queueing does not delay impact.
+        now = (
+            max(wall_now - 0.5, min(wall_now, float(received_at)))
+            if isinstance(received_at, (int, float)) else wall_now
+        )
         phase = latency_stats.PhaseTimer("bullet-skill")
         timers = []
         old_timers = []
@@ -823,7 +837,14 @@ class PlayerCombatService(PlayerCastTimingService):
             s, client_skill.skill_index
         ):
             return
-        now = time.perf_counter()
+        wall_now = time.perf_counter()
+        received_at = getattr(s, "current_message_received_at", None)
+        # Anchor hit timing to when the cast packet actually arrived (capped
+        # to 0.5 s in the past) so ingress queueing does not delay impact.
+        now = (
+            max(wall_now - 0.5, min(wall_now, float(received_at)))
+            if isinstance(received_at, (int, float)) else wall_now
+        )
         timers = []
         old_timers = []
         pending_hits = ()

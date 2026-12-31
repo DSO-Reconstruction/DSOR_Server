@@ -62,7 +62,10 @@ def active_item_set_evaluation(session, evaluation, database_path):
     Temple's conditional parent and Black Dwarf's minion feedback enable
     otherwise zero-chance rules only while their authoring status is alive.
     """
-    if evaluation is None or not evaluation.actor_effect_rules:
+    if evaluation is None:
+        return evaluation
+    templates = tuple(sorted(getattr(evaluation, "equipped_template_ids", ())))
+    if not evaluation.actor_effect_rules and not templates:
         return evaluation
     catalog = load_status_modifier_catalog(database_path)
     upgrades = []
@@ -97,18 +100,20 @@ def active_item_set_evaluation(session, evaluation, database_path):
         if rule.actor_operation.casefold().startswith("mod")
     }
     equipment_rules = ()
-    templates = tuple(sorted(getattr(evaluation, "equipped_template_ids", ())))
-    if modified_resources and templates:
+    if templates:
         path = resident_content.resolved(database_path)
         stat = resident_content.stat(path)
-        # Temple's selected torso provides the C:0 guardian rule; the set's
-        # low-health parent enables it. Only join equipment rules explicitly
-        # targeted by an active modAE, leaving unrelated item procs untouched.
+        # Join both modAE-targeted equipment rules (e.g. Temple torso) and
+        # standalone On:Kill equipment procs authored in UniqueModifier /
+        # BaseModifier (Zeal belt/ring/gloves, Conqueror pendant, etc.).
         equipment_rules = tuple(
             rule for rule in _equipment_actor_rules(
                 str(path), stat.st_mtime_ns, stat.st_size, templates,
-            ) if rule.actor_effect_id.casefold() in modified_resources
-            and rule.actor_operation.casefold().startswith("add")
+            ) if rule.actor_operation.casefold().startswith("add")
+            and (
+                rule.actor_effect_id.casefold() in modified_resources
+                or str(getattr(rule, "trigger", "")).casefold() == "kill"
+            )
         )
     if not upgrades and not equipment_rules:
         return evaluation

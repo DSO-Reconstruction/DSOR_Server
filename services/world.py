@@ -1290,9 +1290,12 @@ class WorldService:
             s,
             move.relative_position,
         )
-        CharacterService._pickup_nearby_auto_loot(
-            s, move.relative_position
-        )
+        now = time.perf_counter()
+        if now - float(getattr(s, "_last_auto_loot_scan_at", 0.0) or 0.0) >= 0.10:
+            s._last_auto_loot_scan_at = now
+            CharacterService._pickup_nearby_auto_loot(
+                s, move.relative_position
+            )
 
     @staticmethod
     def _player_victim_movement_speed_multiplier(s: Session) -> float:
@@ -2316,6 +2319,8 @@ class WorldService:
     def _pickup_nearby_auto_loot(
             s: Session, wire_position: tuple[float, float, float]) -> None:
         with s.flow_lock:
+            if not s.gameplay_world_loot:
+                return
             encounter = s.gameplay_monster_encounter
             if encounter is None:
                 return
@@ -2385,7 +2390,7 @@ class WorldService:
                     )
                 )
             )
-        for item_id in item_ids:
+        for item_id in item_ids[:16]:
             CharacterService._pickup_world_item(
                 s, item_id, automatic=True
             )

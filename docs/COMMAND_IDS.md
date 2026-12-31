@@ -1,9 +1,10 @@
 # Recovering the client's command id table
 
-## Server default: `release261_222`
+## Server default: `release261_243`
 
-The server uses [`command_ids_rel261_222.json`](command_ids_rel261_222.json)
-by default, matching the R261_222 client. Set `DSO_COMMAND_IDS` to
+The server uses [`command_ids_rel261_243.json`](command_ids_rel261_243.json)
+by default, matching the R261_243 client. Set `DSO_COMMAND_IDS` to
+[`command_ids_rel261_222.json`](command_ids_rel261_222.json),
 [`command_ids_rel261_221.json`](command_ids_rel261_221.json),
 `docs/command_ids_rel261_220.json`, `docs/command_ids_rel261_219.json`,
 `docs/command_ids_rel261_1024.json`, `docs/command_ids_rel261_203.json`, or
@@ -14,6 +15,42 @@ This analysis recovers registered command names, IDs, and actor scoping flags.
 The existing `DSO_SKILL_HIT_MARKER_BITS=3` setting is retained as verified from
 the HitCommand decoder. For `dro_client64-patch5` or the DSOR client, set
 `DSO_COMMAND_IDS=builtin` and `DSO_SKILL_HIT_MARKER_BITS=0`.
+
+## R261_243 update analysis
+
+The analyzed executable was
+`%LOCALAPPDATA%\Temp\DSOClient\dlcache\dro_client64.exe` (revision marker
+`release261_243`, built `Dec 23 2026 12:48:08`), SHA-256:
+`a5a7f18c1a76f19d33f6845eabdabb9faa7e0d8cc67b24f3ebcbcd04fd14b0eb`.
+The recovered table is [`command_ids_rel261_243.json`](command_ids_rel261_243.json).
+
+Compared with the checked-in R261_222 table, all 371 command classes and IDs
+are identical, with 0 additions, 0 removals, 0 ID changes, 0 duplicate IDs, and
+0 actor-scoping changes (299 actor-scoped and 72 unscoped; `MoveCommand`
+overrides slots 13/14). The registration function moved to `0x140cf4cbc`,
+allocator thunk to `0x140cf4cf4`, and default unscoped actor stub pair to
+`(0x140a8e6b4, 0x140a8e6f0)`, so `tools/dump_command_ids.py` now includes this
+entry.
+
+Key wire layouts were checked directly against the R261_243 vtable slots and
+match the R261_221/R261_222 codecs:
+- `HitCommand::Write` (`0x14098c088`) — `+0x20` u32, `+0x28` hit-tag array,
+  `+0x48/+0x49/+0x4a` bools, `+0x50/+0x58` u64 health values,
+  `+0x60..+0x78` u32 fields, `+0x7c` float, `+0x80/+0x81` bools, `+0x88` string
+- `NewPlayerCommand::Read` (`0x1409868f0`) — `+0xe8`, `+0xf0`, `+0xf8`,
+  `+0xfc`, `+0x100`, `+0x104` unchanged
+- `InventoryInfoCommand::Read` (`0x140985a5c`) — `+0x1d8/+0x1dc/+0x1e0`
+  floats, `+0x1e4` final bool
+- `ActorStatsUpdateCommand::Read` (`0x1409838e4`) — `+0x20` u64, `+0x28/+0x2c`
+  floats
+- `CharacterSelectionCommand::Write` (`0x140a44588`) — header fields,
+  locale string `+0x78`, character count `+0x28`
+- `GetBlackFridayTransactionsInfoResultCommand::Read` (`0x140984a8c`) —
+  dynamic string array at `+0x20`
+- `BulletSkillCommand::Read` (`0x140a67abc`), `TargetBulletSkillCommand::Read`
+  (`0x140aa4ec0`), and `TargetPointBulletSkillCommand::Read` (`0x140aa51dc`) —
+  unchanged (`SkillBulletId` string at `+0x130` before the optional target/pos
+  tail)
 
 ## R261_222 update analysis
 

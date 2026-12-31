@@ -222,15 +222,15 @@ BOSS_GEM_RANKS_BY_DIFFICULTY = (
     ("e", "f", "g", "h", "i", "j"), # 9
 )
 # Healing spheres: the authored rank lists drop them at 1% (monster), 5%
-# (add), 20% (guardian), 35% (champion) and 50% (leader), so a fight almost
-# never produced one. Server policy floors every globe roll: a normal monster
-# drops one at least this often, any higher rank always does. Ranks without
-# a health list (minions, companions, group chests) still drop none.
+# (add), 20% (guardian), 35% (champion) and 50% (leader). Server policy floors
+# every globe roll to balanced rates so fights still produce globes without
+# flooding the ground. Ranks without a health list (minions, companions, group
+# chests) still drop none.
 HEALTH_GLOBE_MINIMUM_DROP_CHANCE = max(0.0, min(1.0, float(
-    os.getenv("DSO_HEALTH_GLOBE_DROP_CHANCE", "0.6")
+    os.getenv("DSO_HEALTH_GLOBE_DROP_CHANCE", "0.15")
 )))
 HEALTH_GLOBE_ELITE_DROP_CHANCE = max(0.0, min(1.0, float(
-    os.getenv("DSO_HEALTH_GLOBE_ELITE_DROP_CHANCE", "1.0")
+    os.getenv("DSO_HEALTH_GLOBE_ELITE_DROP_CHANCE", "0.5")
 )))
 HEALTH_GLOBE_ELITE_RANKS = frozenset(
     ("guardian", "champion", "leader", "boss", "worldboss")

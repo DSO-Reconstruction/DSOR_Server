@@ -1164,26 +1164,28 @@ class PlayerInitializationStateService:
                 expires_at = now_epoch + abs(expires_at)
             if expires_at > now_epoch:
                 timed_status_effect_expiries[int(instance_id)] = expires_at
-        # Rebase each remaining duration against this map's fresh tick origin.
+        # Rebase each remaining duration against the live server clock tick
+        # (the map-entry time sync carries serverMs = server_time() and
+        # worldStart = 0, so the client's tick is server_clock_tick(), not 0).
+        init_server_tick = server_clock_tick() & 0xFFFFFFFF
+        def _rebase_timed_effect(effect, expires_at):
+            remaining_ticks = max(
+                1,
+                int(math.ceil(
+                    (expires_at - now_epoch) * SERVER_TICKS_PER_SECOND
+                )),
+            )
+            return replace(
+                effect,
+                start_tick=init_server_tick,
+                end_tick=(init_server_tick + remaining_ticks) & 0xFFFFFFFF,
+                total_duration=remaining_ticks,
+            )
+
         persistent_status_effects = {
             instance_id: (
-                replace(
-                    effect,
-                    end_tick=max(
-                        1,
-                        int(math.ceil(
-                            (timed_status_effect_expiries[instance_id]
-                             - now_epoch) * SERVER_TICKS_PER_SECOND
-                        )),
-                    ),
-                    start_tick=0,
-                    total_duration=max(
-                        1,
-                        int(math.ceil(
-                            (timed_status_effect_expiries[instance_id]
-                             - now_epoch) * SERVER_TICKS_PER_SECOND
-                        )),
-                    ),
+                _rebase_timed_effect(
+                    effect, timed_status_effect_expiries[instance_id],
                 )
                 if instance_id in timed_status_effect_expiries
                 else effect

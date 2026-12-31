@@ -1114,3 +1114,252 @@ class PlayerProjectileService:
                     f"health={resolution.current_health}/"
                     f"{resolution.maximum_health}, killed={resolution.killed}"
                 )
+        if source_actor_id is not None:
+            CharacterService._schedule_impact_child_bounces(
+                s,
+                combat,
+                generation,
+                int(source_actor_id),
+                resolved_pairs,
+            )
+
+    @staticmethod
+    def _schedule_impact_child_bounces(
+            s: Session, combat, generation: int, source_actor_id: int,
+            resolved_pairs) -> None:
+        """Spawn homing bounce hits for ImpactChildSpawn bullets (e.g. BoneSpikes talent 01_02)."""
+
+        chains = getattr(s, "_impact_child_chains", None)
+        if chains is None:
+            chains = {}
+            s._impact_child_chains = chains
+        active_sources = None
+        database_path = str(combat.encounter.static_database_path)
+        for pending, resolution in resolved_pairs:
+            key = (
+                int(source_actor_id),
+                int(pending.cast_id),
+                int(pending.impact_index),
+            )
+            chain_meta = chains.pop(key, None)
+            if chain_meta is not None:
+                child_bullet_id, spawn_count, remaining_bounces, visited = (
+                    chain_meta
+                )
+                if remaining_bounces <= 0 or not child_bullet_id:
+                    continue
+                next_index = int(pending.impact_index) + 100
+            else:
+                skill_geometry = combat._load_player_skill_geometry(
+                    int(pending.skill_index)
+                )
+                if skill_geometry is None:
+                    continue
+                if active_sources is None:
+                    active_sources = (
+                        CharacterService._active_skill_modifier_sources(s)
+                    )
+                if active_sources:
+                    skill_geometry = combat._modified_player_skill_geometry(
+                        skill_geometry, active_sources
+                    )
+                child_bullet_id = str(
+                    getattr(skill_geometry, "impact_child_spawn", "") or ""
+                ).strip()
+                spawn_count = max(
+                    0,
+                    int(
+                        getattr(
+                            skill_geometry, "impact_child_spawn_count", 0
+                        ) or 0
+                    ),
+                )
+                reproduction_count = min(
+                    5,
+                    max(
+                        0,
+                        int(
+                            getattr(
+                                skill_geometry, "reproduction_count", 0
+                            ) or 0
+                        ),
+                    ),
+                )
+                if (
+                    not child_bullet_id
+                    or spawn_count <= 0
+                    or reproduction_count <= 0
+                ):
+                    continue
+                remaining_bounces = reproduction_count
+                visited = frozenset({int(resolution.target_actor_id)})
+                next_index = 100 + int(pending.impact_index) * 10
+            CharacterService._enqueue_impact_child_bounce(
+                s,
+                combat,
+                generation,
+                source_actor_id,
+                pending,
+                tuple(float(v) for v in resolution.position),
+                child_bullet_id,
+                spawn_count,
+                remaining_bounces=remaining_bounces,
+                visited=visited,
+                next_impact_index=next_index,
+                database_path=database_path,
+            )
+
+    @staticmethod
+    def _enqueue_impact_child_bounce(
+            s: Session, combat, generation: int, source_actor_id: int,
+            pending, origin_position: tuple[float, float, float],
+            child_bullet_id: str, spawn_count: int, *,
+            remaining_bounces: int, visited: frozenset[int],
+            next_impact_index: int, database_path: str) -> None:
+        """Select nearby unvisited enemies and queue homing child impacts."""
+
+        from dso_server.gameplay.local_combat_state import PendingPlayerHit
+        from dso_server.persistence import readonly_db
+
+        database = readonly_db.connect(database_path)
+        row = database.execute(
+            "SELECT COALESCE(ImpactChildSpawn, ''), "
+            "COALESCE(ImpactChildSpawnCount, 0), "
+            "COALESCE(TargetSearchRadius, 0), "
+            "COALESCE(Velocity, 0), "
+            "COALESCE(LifeTime, 0), "
+            "COALESCE(BulletRadius, 0), "
+            "COALESCE(MotionType, 'Homing') "
+            "FROM _Template_SkillBullet WHERE Id=? LIMIT 1",
+            (str(child_bullet_id),),
+        ).fetchone()
+        if row is None:
+            return
+        next_child_id = str(row[0] or "").strip()
+        next_spawn_count = max(0, int(row[1] or 0))
+        search_radius = max(0.0, float(row[2] or 0.0)) or 5.0
+        velocity = max(1.0, float(row[3] or 0.0))
+        lifetime = max(0.1, float(row[4] or 0.0))
+        bullet_radius = max(0.0, float(row[5] or 0.0))
+        motion_type = str(row[6] or "Homing")
+
+        now = time.perf_counter()
+        with combat.lock:
+            candidates = []
+            for actor_id, pos in combat.monster_positions.items():
+                aid = int(actor_id)
+                if aid in visited:
+                    continue
+                if combat.monster_health.get(actor_id, 0) <= 0:
+                    continue
+                dx = float(pos[0]) - float(origin_position[0])
+                dz = float(pos[2]) - float(origin_position[2])
+                distance = math.hypot(dx, dz)
+                if distance <= search_radius:
+                    candidates.append((distance, aid, pos))
+            if not candidates:
+                return
+            candidates.sort(key=lambda item: item[0])
+            chosen = candidates[:max(1, int(spawn_count))]
+            scheduled = []
+            for offset, (distance, target_id, target_pos) in enumerate(chosen):
+                child_impact_index = int(next_impact_index) + offset
+                timer_key = (
+                    int(source_actor_id),
+                    int(pending.cast_id),
+                    child_impact_index,
+                )
+                if timer_key in combat.pending_runtime_player_hits:
+                    continue
+                delay = min(lifetime, max(0.04, distance / velocity))
+                inv_dist = 1.0 / distance if distance > 1e-6 else 0.0
+                direction = (
+                    (float(target_pos[0]) - float(origin_position[0])) * inv_dist,
+                    (float(target_pos[2]) - float(origin_position[2])) * inv_dist,
+                )
+                child_pending = PendingPlayerHit(
+                    cast_id=int(pending.cast_id),
+                    target_actor_id=int(target_id),
+                    skill_index=int(pending.skill_index),
+                    due_at=now + delay,
+                    impact_tick=(
+                        int(pending.impact_tick)
+                        + max(1, round(delay * SERVER_TICKS_PER_SECOND))
+                    ),
+                    distance=distance,
+                    travel_distance=distance,
+                    emit_delay=0.0,
+                    victim_status_effects=pending.victim_status_effects,
+                    source_actor_id=int(source_actor_id),
+                    projectile_index=int(pending.projectile_index),
+                    impact_index=child_impact_index,
+                    target_hit_count=1,
+                    user_status_effects=pending.user_status_effects,
+                    origin=origin_position,
+                    direction=direction,
+                    emitted_at=now,
+                    spawn_sweep_distance=0.0,
+                    projectile_velocity=velocity,
+                    projectile_radius=bullet_radius,
+                    maximum_range=search_radius,
+                    motion_type=motion_type,
+                    damage_modifier=float(pending.damage_modifier),
+                    player_minimum_damage=float(pending.player_minimum_damage),
+                    player_maximum_damage=float(pending.player_maximum_damage),
+                    damage_type=str(pending.damage_type),
+                    critical_hit_chance=float(pending.critical_hit_chance),
+                    critical_damage_multiplier=float(
+                        pending.critical_damage_multiplier
+                    ),
+                    rift_force_echo_chance=float(
+                        pending.rift_force_echo_chance
+                    ),
+                    rift_force_echo_multiplier=float(
+                        pending.rift_force_echo_multiplier
+                    ),
+                )
+                combat.pending_runtime_player_hits[timer_key] = child_pending
+                scheduled.append((timer_key, child_impact_index, delay, target_id))
+
+        if not scheduled:
+            return
+        chains = getattr(s, "_impact_child_chains", None)
+        if chains is None:
+            chains = {}
+            s._impact_child_chains = chains
+        for timer_key, child_impact_index, delay, target_id in scheduled:
+            if remaining_bounces > 1 and next_child_id and next_spawn_count > 0:
+                chains[timer_key] = (
+                    next_child_id,
+                    next_spawn_count,
+                    remaining_bounces - 1,
+                    visited | {int(target_id)},
+                )
+            timer = s.gameplay_deadline_timer(
+                delay,
+                CharacterService._resolve_player_projectile,
+                args=(
+                    s,
+                    generation,
+                    int(pending.cast_id),
+                    int(source_actor_id),
+                    child_impact_index,
+                ),
+            )
+            timer.daemon = True
+            installed = False
+            with s.flow_lock:
+                if (
+                    s.connected
+                    and generation == s.gameplay_chase_generation
+                    and s.gameplay_combat_state is combat
+                ):
+                    s.gameplay_projectile_timers[timer_key] = timer
+                    installed = True
+            if installed:
+                timer.start()
+            else:
+                chains.pop(timer_key, None)
+                with combat.lock:
+                    combat.pending_runtime_player_hits.pop(timer_key, None)
+                timer.cancel()

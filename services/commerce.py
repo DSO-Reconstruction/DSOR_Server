@@ -1401,11 +1401,6 @@ class CommerceService:
                         purchased_amount = (
                             max(1, int(row[2] or 1)) * direct_entry.amount
                         )
-                        price = PurchasePrice(rc=int(row[0]) * direct_entry.amount)
-                        currency, game_currencies, game_currency_update = debit_purchase_currency(
-                            currency, game_currencies, price,
-                            shop_currency_resource=None,
-                        )
                         from dso_server.services.storage_extensions import (
                             extension_grant_amounts,
                             MAX_INVENTORY_SLOTS,
@@ -1415,23 +1410,38 @@ class CommerceService:
                         )
                         ext_kind, ext_upgrades, ext_slots = extension_grant_amounts(str(row[1]))
                         if ext_kind:
+                            # Single-tier inventory/bank extension offers (e.g.
+                            # misc_bag_extension_19) expand by one step per
+                            # purchase even when the client sends entry.amount > 1
+                            # (the client's + button sends amount=3). Charge and
+                            # grant exactly one step so price and slots match.
+                            ext_qty = 1
+                            price = PurchasePrice(rc=int(row[0]) * ext_qty)
+                            currency, game_currencies, game_currency_update = debit_purchase_currency(
+                                currency, game_currencies, price,
+                                shop_currency_resource=None,
+                            )
+                            old_storage_size = int(getattr(inventory, "storage_size", 21))
+                            old_storage_upgrade = int(getattr(inventory, "storage_upgrade", 0))
+                            old_bank_size = int(getattr(inventory, "bank_storage_size", 20))
+                            old_bank_upgrade = int(getattr(inventory, "bank_storage_upgrade", 0))
                             if ext_kind == "inventory":
                                 inventory.storage_size = min(
                                     MAX_INVENTORY_SLOTS,
-                                    int(getattr(inventory, "storage_size", 21)) + ext_slots * direct_entry.amount,
+                                    old_storage_size + ext_slots * ext_qty,
                                 )
                                 inventory.storage_upgrade = min(
                                     MAX_INVENTORY_UPGRADES,
-                                    int(getattr(inventory, "storage_upgrade", 0)) + ext_upgrades * direct_entry.amount,
+                                    old_storage_upgrade + ext_upgrades * ext_qty,
                                 )
                             else:
                                 inventory.bank_storage_size = min(
                                     MAX_BANK_SLOTS,
-                                    int(getattr(inventory, "bank_storage_size", 20)) + ext_slots * direct_entry.amount,
+                                    old_bank_size + ext_slots * ext_qty,
                                 )
                                 inventory.bank_storage_upgrade = min(
                                     MAX_BANK_UPGRADES,
-                                    int(getattr(inventory, "bank_storage_upgrade", 0)) + ext_upgrades * direct_entry.amount,
+                                    old_bank_upgrade + ext_upgrades * ext_qty,
                                 )
                             from dso_server.protocol.reward_protocol import (
                                 resolve_inventory_extension_offer,
@@ -1446,7 +1456,8 @@ class CommerceService:
                                 resolve_bank_extension_offer(self.static_database_path, inventory.bank_storage_upgrade),
                                 None, False, "0000-00-00 00:00:00", (), (), (), ()
                             )
-                            delta_inv = clone_inventory_info(inventory)
+                            delta_inv = clone_inventory_info(inventory, ())
+                            delta_inv.field_1e0 = False
                             commands = [
                                 ServerCommand(INVENTORY_INFO_COMMAND, delta_inv, LOCAL_PLAYER_ACTOR_ID),
                                 ServerCommand(CURRENCY_CHANGED_COMMAND, currency, LOCAL_PLAYER_ACTOR_ID),
@@ -1470,10 +1481,22 @@ class CommerceService:
                             )
                             print(
                                 f"[{GAMEPLAY_SERVICE_NAME}] handled direct {ext_kind} expansion "
-                                f"(storage_size={inventory.storage_size}, bank_storage_size={inventory.bank_storage_size})"
+                                f"offer={direct_entry.offer_id!r} item={str(row[1])!r} "
+                                f"entry_amount={direct_entry.amount} applied_qty={ext_qty} "
+                                f"grant_upgrades={ext_upgrades * ext_qty} "
+                                f"grant_slots={ext_slots * ext_qty} "
+                                f"(storage_size={old_storage_size}->{inventory.storage_size}, "
+                                f"storage_upgrade={old_storage_upgrade}->{inventory.storage_upgrade}, "
+                                f"bank_storage_size={old_bank_size}->{inventory.bank_storage_size}, "
+                                f"bank_storage_upgrade={old_bank_upgrade}->{inventory.bank_storage_upgrade})"
                             )
                             return
 
+                        price = PurchasePrice(rc=int(row[0]) * direct_entry.amount)
+                        currency, game_currencies, game_currency_update = debit_purchase_currency(
+                            currency, game_currencies, price,
+                            shop_currency_resource=None,
+                        )
                         mutation = add_purchased_item(
                             inventory, definition, purchased_amount,
                             next_item_id=next_item_id,
@@ -1658,8 +1681,68 @@ class CommerceService:
             event_progress_callback = getattr(
                 s, "gameplay_event_progress_callback", None,
             )
+            storage_extension_applied = False
+            from dso_server.services.storage_extensions import (
+                extension_grant_amounts,
+                MAX_INVENTORY_SLOTS,
+                MAX_INVENTORY_UPGRADES,
+                MAX_BANK_SLOTS,
+                MAX_BANK_UPGRADES,
+                INVENTORY_SLOTS_PER_UPGRADE,
+                BANK_SLOTS_PER_UPGRADE,
+            )
             for entry, offer, definition in purchases:
                 purchased_amount = int(offer.amount) * int(entry.amount)
+                ext_kind, ext_upgrades, ext_slots = extension_grant_amounts(
+                    definition.template_id
+                )
+                if not ext_kind:
+                    cat = str(getattr(definition, "item_category", "") or "")
+                    if cat == "InventoryExtension":
+                        ext_kind, ext_upgrades, ext_slots = (
+                            "inventory",
+                            max(1, int(offer.amount)),
+                            max(1, int(offer.amount)) * INVENTORY_SLOTS_PER_UPGRADE,
+                        )
+                    elif cat == "BankExtension":
+                        ext_kind, ext_upgrades, ext_slots = (
+                            "bank",
+                            max(1, int(offer.amount)),
+                            max(1, int(offer.amount)) * BANK_SLOTS_PER_UPGRADE,
+                        )
+                if ext_kind:
+                    if ext_kind == "inventory":
+                        inventory.storage_size = min(
+                            MAX_INVENTORY_SLOTS,
+                            int(getattr(inventory, "storage_size", 21))
+                            + ext_slots * int(entry.amount),
+                        )
+                        inventory.storage_upgrade = min(
+                            MAX_INVENTORY_UPGRADES,
+                            int(getattr(inventory, "storage_upgrade", 0))
+                            + ext_upgrades * int(entry.amount),
+                        )
+                    else:
+                        inventory.bank_storage_size = min(
+                            MAX_BANK_SLOTS,
+                            int(getattr(inventory, "bank_storage_size", 20))
+                            + ext_slots * int(entry.amount),
+                        )
+                        inventory.bank_storage_upgrade = min(
+                            MAX_BANK_UPGRADES,
+                            int(getattr(inventory, "bank_storage_upgrade", 0))
+                            + ext_upgrades * int(entry.amount),
+                        )
+                    storage_extension_applied = True
+                    if offer.timed_offer:
+                        count = timed_counts.get(offer.resource_id, 0) + entry.amount
+                        timed_counts[offer.resource_id] = count
+                        timed_offers.append(
+                            TimedOffer(
+                                offer.resource_id, count, 0, timestamp
+                            )
+                        )
+                    continue
                 if definition.template_id.casefold() == "dragon_bones":
                     purchased_dragon_bones.append((
                         definition.template_id, purchased_amount,
@@ -1790,6 +1873,38 @@ class CommerceService:
                         TIMED_OFFERS_INFO_COMMAND,
                         TimedOffersInfo(0, tuple(timed_offers)),
                         LOCAL_PLAYER_ACTOR_ID,
+                    )
+                )
+            if storage_extension_applied:
+                from dso_server.protocol.reward_protocol import (
+                    resolve_inventory_extension_offer,
+                    resolve_bank_extension_offer,
+                )
+                from dso_server.protocol.player_init_protocol import (
+                    SPECIAL_OFFER_COMMAND,
+                    SpecialOffer,
+                )
+                commands.append(
+                    ServerCommand(
+                        SPECIAL_OFFER_COMMAND,
+                        SpecialOffer(
+                            resolve_inventory_extension_offer(
+                                self.static_database_path,
+                                inventory.storage_upgrade,
+                            ),
+                            resolve_bank_extension_offer(
+                                self.static_database_path,
+                                inventory.bank_storage_upgrade,
+                            ),
+                            None,
+                            False,
+                            "0000-00-00 00:00:00",
+                            (),
+                            (),
+                            (),
+                            (),
+                        ),
+                        0,
                     )
                 )
             commands.extend((

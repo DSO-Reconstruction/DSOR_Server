@@ -945,6 +945,109 @@ class InventoryMapService:
             )
             return
 
+        if (
+            action.action == INSERT_GEM_ACTION
+            and inventory is not None
+            and any(
+                int(candidate.item_id) == int(action.item_id)
+                and candidate.template_id == "pet_melt_tool"
+                for candidate in inventory.items
+            )
+        ):
+            try:
+                if not action.field_0c:
+                    raise ValueError(
+                        "pet cage has no target pet item id"
+                    )
+                action.insertion_socket_index
+                target_pet = next(
+                    (
+                        entry
+                        for entry in inventory.items
+                        if int(entry.item_id) == int(action.field_0c)
+                    ),
+                    None,
+                )
+                if target_pet is None:
+                    raise ValueError(
+                        f"pet item {action.field_0c} is missing from inventory"
+                    )
+                import sqlite3
+                from dso_server.protocol.inventory_economy_protocol import (
+                    InventoryMutationBuilder,
+                )
+
+                with sqlite3.connect(
+                    f"file:{self.static_database_path}?mode=ro", uri=True
+                ) as db:
+                    recipe = db.execute(
+                        "SELECT CraftedItemId FROM _Template_CraftingRecipes "
+                        "WHERE IsLive<>0 AND CraftingRecipeType='ItemUpgrade' "
+                        "AND IngredientItemId1=? AND IngredientItemId2='pet_melt_tool:1' "
+                        "LIMIT 1",
+                        (target_pet.template_id,),
+                    ).fetchone()
+                if recipe is None or not str(recipe[0] or ""):
+                    raise ValueError(
+                        f"pet {target_pet.template_id!r} cannot be melted with pet_melt_tool"
+                    )
+                currency_id, sep, raw_amount = str(recipe[0]).partition(":")
+                melt_amount = int(raw_amount) if sep else 1
+                if not currency_id or melt_amount <= 0:
+                    raise ValueError(
+                        f"invalid pet melt reward {recipe[0]!r}"
+                    )
+                builder = InventoryMutationBuilder(
+                    inventory, next_item_id=next_item_id
+                )
+                builder.consume(action.item_id, 1, preserve_item_id=True)
+                builder.consume(target_pet.item_id, 1)
+                mutation = builder.finish()
+                mutation.delta.field_1e0 = False
+                with s.flow_lock:
+                    wallet = dict(s.gameplay_game_currencies)
+                    new_balance = int(wallet.get(currency_id, 0)) + melt_amount
+                    wallet[currency_id] = new_balance
+                    s.gameplay_inventory = mutation.inventory
+                    s.gameplay_next_item_id = mutation.next_item_id
+                    s.gameplay_game_currencies = wallet
+                packet, packet_bits = encode_server_command_batch(
+                    (
+                        ServerCommand(
+                            INVENTORY_INFO_COMMAND,
+                            mutation.delta,
+                            LOCAL_PLAYER_ACTOR_ID,
+                        ),
+                        ServerCommand(
+                            GAME_CURRENCY_CHANGED_COMMAND,
+                            GameCurrencyChanged(currency_id, new_balance),
+                            LOCAL_PLAYER_ACTOR_ID,
+                        ),
+                    ),
+                    include_terminator=True,
+                )
+            except (OSError, ValueError) as exc:
+                print(
+                    f"[{GAMEPLAY_SERVICE_NAME}] rejected pet cage "
+                    f"0x{action.action:03x}: {exc}"
+                )
+                return
+            CharacterService._send_world_loot_state_batch(
+                s,
+                packet,
+                packet_bits,
+                label="pet-melted",
+            )
+            CharacterService._request_account_save(
+                s, "pet melted with cage", flush=True
+            )
+            print(
+                f"[{GAMEPLAY_SERVICE_NAME}] melted pet {target_pet.item_id} "
+                f"({target_pet.template_id}) with pet_melt_tool -> "
+                f"+{melt_amount} {currency_id} (balance {new_balance})"
+            )
+            return
+
         if action.action in {REMOVE_GEM_ACTION, INSERT_GEM_ACTION}:
             socket_effect_evaluation = None
             socket_effect_transition = None

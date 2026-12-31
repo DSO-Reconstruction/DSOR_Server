@@ -80,10 +80,36 @@ class PlayerOwnedResolutionDispatchService:
             id(target_session): target_session
             for target_session in target_sessions.values()
         }
+        now = time.perf_counter()
         for target_session in viewers.values():
+            deduped = getattr(
+                target_session, "_aura_effect_sent_at", None
+            )
+            if deduped is None:
+                deduped = {}
+                target_session._aura_effect_sent_at = deduped
+            filtered = []
+            for target_id, item_id, effects in actor_applications:
+                fresh = tuple(
+                    eff for eff in effects
+                    if now - float(
+                        deduped.get((int(target_id), int(eff.effect_id)), 0.0)
+                    ) >= 0.25
+                )
+                if not fresh:
+                    continue
+                for eff in fresh:
+                    deduped[(int(target_id), int(eff.effect_id))] = now
+                filtered.append((target_id, item_id, fresh))
+            if len(deduped) > 4096:
+                cutoff = now - 5.0
+                for k in [k for k, t in deduped.items() if t < cutoff]:
+                    deduped.pop(k, None)
+            if not filtered:
+                continue
             CharacterService._send_socket_actor_applications(
                 target_session,
-                actor_applications,
+                tuple(filtered),
                 server_tick=server_tick,
                 label="player-location-aura-status-effects",
             )

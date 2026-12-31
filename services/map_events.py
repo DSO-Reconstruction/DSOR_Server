@@ -5230,10 +5230,52 @@ class MapEventService:
         if callback is None or not monsters:
             return
         monsters = tuple(monsters)
-        if progression_queue.defer(
-            CharacterService._raise_monsters_killed, s, monsters,
-            label="monster kills", guard=progression_queue.same_map_instance(s),
-        ):
+        if progression_queue.active() is not None:
+            # Coalesce bursts of monster deaths (e.g. AoE / 500-mob pulls)
+            # into a single queued progression flush per map generation.
+            with s.flow_lock:
+                gen = int(s.gameplay_chase_generation)
+                pending = getattr(s, "_pending_killed_monsters", None)
+                if pending is None or getattr(
+                    s, "_killed_monsters_flush_generation", None
+                ) != gen:
+                    pending = []
+                    s._pending_killed_monsters = pending
+                    s._killed_monsters_flush_scheduled = False
+                    s._killed_monsters_flush_generation = gen
+                pending.extend(monsters)
+                scheduled = bool(
+                    getattr(s, "_killed_monsters_flush_scheduled", False)
+                )
+                if not scheduled:
+                    s._killed_monsters_flush_scheduled = True
+            if not scheduled:
+                def _flush_killed_monsters(session):
+                    with session.flow_lock:
+                        batch = tuple(
+                            getattr(session, "_pending_killed_monsters", ())
+                        )
+                        if hasattr(session, "_pending_killed_monsters"):
+                            session._pending_killed_monsters.clear()
+                        session._killed_monsters_flush_scheduled = False
+                    if not batch:
+                        return
+                    CharacterService._raise_monsters_killed(session, batch)
+
+                if progression_queue.defer(
+                    _flush_killed_monsters, s,
+                    label="monster kills",
+                    guard=progression_queue.same_map_instance(s),
+                ):
+                    return
+                with s.flow_lock:
+                    batch = tuple(
+                        getattr(s, "_pending_killed_monsters", ())
+                    )
+                    if hasattr(s, "_pending_killed_monsters"):
+                        s._pending_killed_monsters.clear()
+                    s._killed_monsters_flush_scheduled = False
+                CharacterService._raise_monsters_killed(s, batch)
             return
         CharacterService._raise_monsters_killed(s, monsters)
 
@@ -5387,12 +5429,38 @@ class MapEventService:
                 )
         access_group = str(getattr(s, "gameplay_map_access_group_id", "") or "")
         access_id = str(getattr(s, "gameplay_map_access_id", "") or "")
-        self._fire_map_signal(
-            s, "PlayerEnteredMap", (runtime.map_id, access_group, access_id)
-        )
-        self._fire_map_signal(
-            s, "PlayerEnteredMapId", (access_group, access_id, runtime.map_id)
-        )
+        with runtime.lock:
+            runtime._coalesce_snapshot_depth = (
+                int(getattr(runtime, "_coalesce_snapshot_depth", 0)) + 1
+            )
+        pending_snapshot = None
+        try:
+            self._fire_map_signal(
+                s, "PlayerEnteredMap", (runtime.map_id, access_group, access_id)
+            )
+            self._fire_map_signal(
+                s, "PlayerEnteredMapId", (access_group, access_id, runtime.map_id)
+            )
+        finally:
+            with runtime.lock:
+                depth = max(
+                    0, int(getattr(runtime, "_coalesce_snapshot_depth", 0)) - 1
+                )
+                runtime._coalesce_snapshot_depth = depth
+                if depth == 0:
+                    pending_snapshot = getattr(
+                        runtime, "_coalesce_snapshot_pending", None
+                    )
+                    runtime._coalesce_snapshot_pending = None
+        if pending_snapshot is not None:
+            snap_sessions, changed_event, active, include_key = pending_snapshot
+            self._publish_map_event_snapshot(
+                runtime,
+                snap_sessions,
+                changed_event=changed_event,
+                active=active,
+                include_event_key=include_key,
+            )
         self._schedule_sargon_shadowfort_gate_refresh(s, runtime)
         # Retail requires generator interactions before its ram mechanism
         # spawns the machine that breaks the boss arena entrance. The server
@@ -12407,6 +12475,22 @@ class MapEventService:
     # ------------------------------------------------------------------
 
     def _broadcast_map_event_update(self, runtime, sessions, transition) -> None:
+        with runtime.lock:
+            if int(getattr(runtime, "_coalesce_snapshot_depth", 0)) > 0:
+                prev = getattr(runtime, "_coalesce_snapshot_pending", None)
+                merged_sessions = list(prev[0]) if prev is not None else []
+                seen = {id(v) for v in merged_sessions}
+                for viewer in sessions:
+                    if id(viewer) not in seen:
+                        seen.add(id(viewer))
+                        merged_sessions.append(viewer)
+                runtime._coalesce_snapshot_pending = (
+                    tuple(merged_sessions),
+                    transition.event.event_id,
+                    transition.active,
+                    transition.event.key,
+                )
+                return
         self._publish_map_event_snapshot(
             runtime,
             sessions,
