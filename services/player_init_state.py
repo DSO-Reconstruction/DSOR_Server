@@ -1968,3 +1968,6 @@ class PlayerInitializationStateService:
         from dso_server.services.item_set_persistence import restore_persistent_item_set_effects
         if not pvp_arena_rules.arena_active(s.gameplay_map):
             restore_persistent_item_set_effects(s, state, self.static_database_path)
+        else:
+            with s.flow_lock:
+                s.gameplay_item_set_programs = {}
