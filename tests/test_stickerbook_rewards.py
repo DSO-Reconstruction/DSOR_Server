@@ -444,3 +444,149 @@ def test_a_restart_restores_live_collector_effects_on_the_new_clock(player):
     ]
     assert len(effects) == 3
     assert {entry.start_tick for entry in effects} == {0}
+
+
+def _first_upgradeable_pet():
+    from dso_server.gameplay.stickerbook_state import load_sticker_upgrade
+
+    database = _database()
+    for row in database.execute(
+        "SELECT Items, RarityUpgradeItems FROM _Template_StickerbookItem "
+        "WHERE IsLive<>0 AND COALESCE(RarityUpgradeItems, '') != ''"
+    ):
+        base_id = row["Items"].split(";")[0].strip()
+        upgrade = load_sticker_upgrade(DEFAULT_STATIC_DB_PATH, base_id)
+        if upgrade is None or upgrade.cost <= 0:
+            continue
+        target_def = load_sticker_definition(
+            DEFAULT_STATIC_DB_PATH, upgrade.target_resource_id
+        )
+        if target_def is not None and target_def.kind == "pet":
+            return base_id, upgrade, target_def
+    raise AssertionError("no upgradeable pet found in static.db4")
+
+
+def test_pet_upgrade_consumes_higher_tier_inventory_copy_without_charging():
+    from dso_server.protocol.gameplay_protocol import (
+        UpgradeStickerbookItemRequest,
+        encode_upgrade_stickerbook_item,
+    )
+    from dso_server.protocol.player_init_protocol import (
+        GAME_CURRENCY_CHANGED_COMMAND,
+        INVENTORY_INFO_COMMAND,
+        STICKERBOOK_ITEM_INFO_COMMAND,
+    )
+
+    base_id, upgrade, target_def = _first_upgradeable_pet()
+    case = unittest.TestCase()
+    server = character_server(case)
+    session = initialize(server, 47950)
+    session.gameplay_stickerbook_entries = {
+        base_id: StickerbookEntry(2, 0, base_id)
+    }
+    session.gameplay_game_currencies = {"currency_stickerbook_upgrade": 0}
+    item_id = add_item(session, target_def.resource_id)
+    sent_commands = []
+    orig_send = CharacterService._send_stickerbook_commands
+    CharacterService._send_stickerbook_commands = staticmethod(
+        lambda s, cmds, *, label: sent_commands.extend(c.command_id for c in cmds)
+    )
+    try:
+        payload, _bits = encode_upgrade_stickerbook_item(
+            UpgradeStickerbookItemRequest(base_id)
+        )
+        server._handle_upgrade_stickerbook_item(session, payload)
+    finally:
+        CharacterService._send_stickerbook_commands = orig_send
+        case.doCleanups()
+
+    assert target_def.resource_id in session.gameplay_stickerbook_entries
+    assert base_id not in session.gameplay_stickerbook_entries
+    assert session.gameplay_game_currencies["currency_stickerbook_upgrade"] == 0
+    assert all(i.item_id != item_id for i in session.gameplay_inventory.items)
+    assert sent_commands == [
+        INVENTORY_INFO_COMMAND,
+        INVENTORY_INFO_COMMAND,
+        STICKERBOOK_ITEM_INFO_COMMAND,
+    ]
+    assert GAME_CURRENCY_CHANGED_COMMAND not in sent_commands
+
+
+def test_pet_upgrade_insufficient_crescerite_without_inventory_copy_refuses_cleanly():
+    from dso_server.protocol.gameplay_protocol import (
+        UpgradeStickerbookItemRequest,
+        encode_upgrade_stickerbook_item,
+    )
+
+    base_id, upgrade, _target_def = _first_upgradeable_pet()
+    case = unittest.TestCase()
+    server = character_server(case)
+    session = initialize(server, 47951)
+    session.gameplay_stickerbook_entries = {
+        base_id: StickerbookEntry(2, 0, base_id)
+    }
+    session.gameplay_game_currencies = {"currency_stickerbook_upgrade": upgrade.cost - 1}
+    sent_commands = []
+    orig_send = CharacterService._send_stickerbook_commands
+    CharacterService._send_stickerbook_commands = staticmethod(
+        lambda s, cmds, *, label: sent_commands.extend(c.command_id for c in cmds)
+    )
+    try:
+        payload, _bits = encode_upgrade_stickerbook_item(
+            UpgradeStickerbookItemRequest(base_id)
+        )
+        server._handle_upgrade_stickerbook_item(session, payload)
+    finally:
+        CharacterService._send_stickerbook_commands = orig_send
+        case.doCleanups()
+
+    assert base_id in session.gameplay_stickerbook_entries
+    assert upgrade.target_resource_id not in session.gameplay_stickerbook_entries
+    assert session.gameplay_game_currencies["currency_stickerbook_upgrade"] == upgrade.cost - 1
+    assert sent_commands == []
+
+
+def test_pet_cage_melts_pet_and_grants_altered_crescerite():
+    from dso_server.protocol.gameplay_protocol import (
+        InventoryItemAction,
+        encode_inventory_item_action,
+    )
+    from dso_server.protocol.player_init_protocol import (
+        GAME_CURRENCY_CHANGED_COMMAND,
+        INVENTORY_INFO_COMMAND,
+    )
+
+    case = unittest.TestCase()
+    server = character_server(case)
+    session = initialize(server, 47952)
+    session.gameplay_game_currencies = {"currency_stickerbook_upgrade": 10}
+    cage_id = add_item(session, "pet_melt_tool", amount=6)
+    pet_id = add_item(session, "e_bos_01_pet_heredur_rare", amount=1)
+    sent_batches = []
+    orig_send = CharacterService._send_world_loot_state_batch
+    CharacterService._send_world_loot_state_batch = staticmethod(
+        lambda s, packet, bits, *, label: sent_batches.append((packet, bits, label))
+    )
+    try:
+        payload, bits = encode_inventory_item_action(
+            InventoryItemAction(cage_id, 0x211, 0, pet_id, 0)
+        )
+        session.current_message_bit_length = bits
+        server._handle_inventory_item_action(session, payload)
+    finally:
+        CharacterService._send_world_loot_state_batch = orig_send
+        case.doCleanups()
+
+    # Pet consumed, 1 cage consumed (6 -> 5), +5 Altered Crescerite (10 -> 15).
+    assert all(i.item_id != pet_id for i in session.gameplay_inventory.items)
+    cage = next(i for i in session.gameplay_inventory.items if i.item_id == cage_id)
+    assert cage.amount == 5
+    assert session.gameplay_game_currencies["currency_stickerbook_upgrade"] == 15
+    assert len(sent_batches) == 1
+    packet, bits, label = sent_batches[0]
+    assert label == "pet-melted"
+    commands = decode_server_command_batch(packet, bits)
+    assert [c.command_id for c in commands] == [
+        INVENTORY_INFO_COMMAND,
+        GAME_CURRENCY_CHANGED_COMMAND,
+    ]

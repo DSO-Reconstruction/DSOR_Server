@@ -1666,6 +1666,22 @@ class CombatResolutionService:
                 and int(entry.source_actor_id) == LOCAL_PLAYER_ACTOR_ID
             ):
                 running = (instance_id, entry)
+        if running is None:
+            now_epoch = time.time()
+            persistent = getattr(s, "gameplay_persistent_status_effects", {})
+            expiries = getattr(s, "gameplay_timed_status_effect_expiries", {})
+            for instance_id, entry in list(persistent.items()):
+                expires_at = expiries.get(instance_id)
+                if expires_at is not None and float(expires_at) <= now_epoch:
+                    persistent.pop(instance_id, None)
+                    expiries.pop(instance_id, None)
+                    continue
+                if (
+                    running is None
+                    and int(entry.effect_id) == effect_id
+                    and int(entry.source_actor_id) == LOCAL_PLAYER_ACTOR_ID
+                ):
+                    running = (instance_id, entry)
         return running
 
     @staticmethod
@@ -1905,13 +1921,23 @@ class CombatResolutionService:
                         field_3c=0xFF,
                         shape_values=(),
                     )
-                    if int(definition.effect_id) in force_fresh_effect_ids:
+                    if (
+                        int(definition.effect_id) in force_fresh_effect_ids
+                        or (definition.item_set_program and not capped_refresh)
+                    ):
                         # Remove the still-active buff before adding its fresh
-                        # 30-second instance at the max-stack boundary.
+                        # instance so the client never holds two occurrences
+                        # summing past MaxStackSize (e.g. 14x + 97x = 111x).
                         pre_removals.append(previous_removal)
                     elif not capped_refresh:
                         removals.append(previous_removal)
                     s.gameplay_runtime_status_effects.pop(
+                        int(previous_id), None
+                    )
+                    s.gameplay_persistent_status_effects.pop(
+                        int(previous_id), None
+                    )
+                    s.gameplay_timed_status_effect_expiries.pop(
                         int(previous_id), None
                     )
                     old_timer = s.gameplay_projectile_timers.pop(
@@ -1953,9 +1979,17 @@ class CombatResolutionService:
                             int(definition.effect_id), ()
                         )
                     )
-                elif int(definition.effect_id) in persistent_effect_ids:
-                    # A talent's five-minute cooldown outlives the map, whose
-                    # change clears the runtime store: zoning would reset it.
+                elif (
+                    int(definition.effect_id) in persistent_effect_ids
+                    or (
+                        definition.item_set_program
+                        and definition.persistent
+                        and duration > 0
+                    )
+                ):
+                    # A talent's five-minute cooldown or a Persistent item buff
+                    # (e.g. Zeal Belt/Ring, Conqueror Pendant) outlives the map,
+                    # whose change clears the runtime store.
                     s.gameplay_persistent_status_effects[instance_id] = entry
                     s.gameplay_timed_status_effect_expiries[instance_id] = (
                         time.time() + duration / float(SERVER_TICKS_PER_SECOND)

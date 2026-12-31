@@ -20,6 +20,7 @@ from dso_server.gameplay.status_runtime_catalog import load_status_runtime_catal
 from dso_server.gameplay.stickerbook_state import (
     STICKERBOOK_FAVORITE_SLOTS, collector_item_rewards,
     costume_status_effect_wire_ids,
+    load_sticker_higher_tiers,
     stickerbook_info_entries,
 )
 from dso_server.protocol.commerce_protocol import load_purchase_item_definition
@@ -1561,7 +1562,14 @@ class CustomizationService:
             raise ValueError(
                 f"sticker tier {upgrade.target_resource_id!r} is not a pet"
             )
+        higher_tiers = load_sticker_higher_tiers(
+            self.static_database_path, request.resource_id
+        )
         currency_id = "currency_stickerbook_upgrade"
+        consumed_mutation = None
+        target_resource_id = upgrade.target_resource_id
+        upgraded_definition = target_definition
+        charged_cost = 0
         with s.flow_lock:
             owned = dict(s.gameplay_stickerbook_entries)
             source_entry = owned.get(request.resource_id)
@@ -1569,35 +1577,93 @@ class CustomizationService:
                 raise ValueError(
                     f"sticker-book item {request.resource_id!r} is not owned"
                 )
-            if upgrade.target_resource_id in owned:
-                raise ValueError(
-                    f"sticker tier {upgrade.target_resource_id!r} is owned"
+            inventory = s.gameplay_inventory
+            inventory_match = None
+            if inventory is not None and higher_tiers:
+                tier_rank = {
+                    rid: rank for rank, rid in enumerate(higher_tiers)
+                }
+                best_rank = -1
+                for item in inventory.items:
+                    item_def = load_sticker_definition(
+                        self.static_database_path, item.template_id
+                    )
+                    if item_def is None or item_def.kind != "pet":
+                        continue
+                    rank = tier_rank.get(item_def.resource_id, -1)
+                    if (
+                        rank > best_rank
+                        and item_def.resource_id not in owned
+                    ):
+                        best_rank = rank
+                        inventory_match = (item, item_def)
+            if inventory_match is not None:
+                matched_item, matched_def = inventory_match
+                consumed_mutation = consume_sticker_inventory_item(
+                    inventory,
+                    matched_item.item_id,
+                    next_item_id=int(s.gameplay_next_item_id),
                 )
-            wallet = dict(s.gameplay_game_currencies)
-            balance = int(wallet.get(currency_id, 0))
-            if balance < int(upgrade.cost):
-                raise ValueError(
-                    "not enough altered crescerite for pet upgrade: "
-                    f"need {upgrade.cost}, have {balance}"
-                )
-            wallet[currency_id] = balance - int(upgrade.cost)
+                target_resource_id = matched_def.resource_id
+                upgraded_definition = matched_def
+            else:
+                if upgrade.target_resource_id in owned:
+                    raise ValueError(
+                        f"sticker tier {upgrade.target_resource_id!r} is owned"
+                    )
+                wallet = dict(s.gameplay_game_currencies)
+                balance = int(wallet.get(currency_id, 0))
+                if balance < int(upgrade.cost):
+                    print(
+                        f"[{GAMEPLAY_SERVICE_NAME}] refused pet upgrade "
+                        f"{request.resource_id!r} -> "
+                        f"{upgrade.target_resource_id!r}: need "
+                        f"{upgrade.cost} altered crescerite, have {balance}"
+                    )
+                    return
+                charged_cost = int(upgrade.cost)
+                wallet[currency_id] = balance - charged_cost
+                s.gameplay_game_currencies = wallet
             upgraded_entry = replace(
                 source_entry,
-                resource_id=upgrade.target_resource_id,
+                resource_id=target_resource_id,
             )
             owned.pop(request.resource_id)
-            owned[upgrade.target_resource_id] = upgraded_entry
+            owned[target_resource_id] = upgraded_entry
             was_active_pet = (
                 str(s.gameplay_active_pet or "") == request.resource_id
             )
             s.gameplay_stickerbook_entries = owned
-            s.gameplay_game_currencies = wallet
+            if consumed_mutation is not None:
+                s.gameplay_inventory = consumed_mutation.inventory
+                s.gameplay_next_item_id = consumed_mutation.next_item_id
             s.gameplay_client_command_state[
                 UPGRADE_STICKER_BOOK_ITEM_COMMAND
             ] = request
-        CharacterService._send_stickerbook_commands(
-            s,
-            (
+        if consumed_mutation is not None:
+            upgrade_commands = (
+                ServerCommand(
+                    INVENTORY_INFO_COMMAND,
+                    consumed_mutation.delta,
+                    LOCAL_PLAYER_ACTOR_ID,
+                ),
+                ServerCommand(
+                    INVENTORY_INFO_COMMAND,
+                    consumed_mutation.final,
+                    LOCAL_PLAYER_ACTOR_ID,
+                ),
+                ServerCommand(
+                    STICKERBOOK_ITEM_INFO_COMMAND,
+                    StickerbookItemInfo(
+                        3,
+                        upgraded_entry,
+                        related_resource_id=request.resource_id,
+                    ),
+                    LOCAL_PLAYER_ACTOR_ID,
+                ),
+            )
+        else:
+            upgrade_commands = (
                 ServerCommand(
                     GAME_CURRENCY_CHANGED_COMMAND,
                     GameCurrencyChanged(
@@ -1614,12 +1680,15 @@ class CustomizationService:
                     ),
                     LOCAL_PLAYER_ACTOR_ID,
                 ),
-            ),
+            )
+        CharacterService._send_stickerbook_commands(
+            s,
+            upgrade_commands,
             label="stickerbook-upgrade",
         )
         if was_active_pet:
             CharacterService._toggle_switchable_sticker(
-                self, s, target_definition
+                self, s, upgraded_definition
             )
         else:
             CharacterService._persist_gameplay_session(
@@ -1627,7 +1696,7 @@ class CustomizationService:
                 s,
                 reason=(
                     f"sticker upgraded: {request.resource_id} -> "
-                    f"{upgrade.target_resource_id}"
+                    f"{target_resource_id}"
                 ),
                 flush=True,
             )

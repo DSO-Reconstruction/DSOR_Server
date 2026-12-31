@@ -511,11 +511,12 @@ _FIFTH = itemgetter(4)
 _GEOMETRY_MODIFIER_KINDS = frozenset((
     "actorstatuseffect", "actorvariable", "additionalskillcost",
     "bulletcount", "bulletimpactcount", "bulletlifetime", "bulletvelocity",
-    "cooldown", "resourcecost", "resourcegain", "skillbulletid",
-    "skilldamage", "skilldamagetype", "skillhitdamage", "skillhitrange",
-    "skillpunchthrough", "skillrange", "skillsequence", "skillstatuseffect",
-    "skillstatuseffectcleanse", "skilltiming", "talentlevelbonus",
-    "targetadddamage", "targetreduceresistance", "traponhit",
+    "cooldown", "reproductioncount", "resourcecost", "resourcegain",
+    "skillbulletid", "skilldamage", "skilldamagetype", "skillhitdamage",
+    "skillhitframe", "skillhitrange", "skillpunchthrough", "skillrange",
+    "skillsequence", "skillstatuseffect", "skillstatuseffectcleanse",
+    "skilltiming", "talentlevelbonus", "targetadddamage",
+    "targetreduceresistance", "traponhit",
 ))
 
 
@@ -1133,6 +1134,7 @@ class PlayerSkillGeometry:
     damage_modifier: float = 1.0
     projectile_lifetime: float = 0.0
     impact_count: int = 1
+    impact_child_spawn: str = ""
     impact_child_spawn_count: int = 0
     target_search_radius: float = 0.0
     motion_type: str = "Straight"
@@ -1755,15 +1757,22 @@ class _MonsterOccupancy:
         self._cells.setdefault(cell, []).append((self._count, position))
         self._count += 1
 
-    def nearby(self, position, radius: float, after: int = -1):
+    def nearby(self, position, radius: float, after: int = -1, limit: int = 12):
         scale = self.cell_size
         candidates = []
         for x in range(math.floor((position[0] - radius) / scale),
                        math.floor((position[0] + radius) / scale) + 1):
             for z in range(math.floor((position[2] - radius) / scale),
                            math.floor((position[2] + radius) / scale) + 1):
-                candidates.extend(entry for entry in self._cells.get((x, z), ())
-                                  if entry[0] > after)
+                bucket = self._cells.get((x, z))
+                if not bucket:
+                    continue
+                for entry in bucket:
+                    if entry[0] > after:
+                        candidates.append(entry)
+                        if len(candidates) >= limit:
+                            candidates.sort(key=lambda item: item[0])
+                            return iter(candidates)
         candidates.sort(key=lambda entry: entry[0])
         return iter(candidates)
 
@@ -3655,7 +3664,8 @@ class LocalCombatState:
                         COALESCE(s.CoolDownCategory, ''),
                         COALESCE(s.ForceExecution, 0),
                         COALESCE(s.SkillBulletId, ''),
-                        COALESCE(s.SoulCost, 0)
+                        COALESCE(s.SoulCost, 0),
+                        COALESCE(b.ImpactChildSpawn, '')
                 FROM _Template_Skill AS s
                 LEFT JOIN _Template_SkillBullet AS b
                   ON b.Id = s.SkillBulletId
@@ -3814,6 +3824,7 @@ class LocalCombatState:
                 force_execution=bool(row[47]),
                 bullet_id=str(row[48] or ""),
                 soul_cost_fraction=max(0.0, float(row[49] or 0.0)),
+                impact_child_spawn=str(row[50] or "").strip(),
             )
             if row is not None
             else None
@@ -8436,10 +8447,12 @@ class LocalCombatState:
             return entry[1]
         attack_range = geometry.attack_range
         hit_range = geometry.hit_range
+        hit_frame = geometry.hit_frame
         bullet_count = geometry.bullet_count
         lifetime = geometry.projectile_lifetime
         velocity = geometry.projectile_velocity
         impact_count = geometry.impact_count
+        reproduction_count = geometry.reproduction_count
         damage_modifier = geometry.damage_modifier
         resource_cost_fraction = geometry.resource_cost_fraction
         resource_gain_fraction = geometry.resource_gain_fraction
@@ -8571,12 +8584,23 @@ class LocalCombatState:
             instructions = list(chain.from_iterable(map(_THIRD, parts)))
             instructions.extend(appended)
             if self._geometry_actor_variable_initials is None:
-                self._geometry_actor_variable_initials = {
-                    str(key).casefold(): float(value or 0.0)
-                    for key, value in database.execute(
-                        "SELECT Id, InitialValue FROM _Template_ActorVariables"
-                    )
-                }
+                db_path = str(self.encounter.static_database_path)
+                cache = getattr(
+                    LocalCombatState, "_shared_actor_variable_initials", None
+                )
+                if cache is None:
+                    cache = {}
+                    LocalCombatState._shared_actor_variable_initials = cache
+                shared = cache.get(db_path)
+                if shared is None:
+                    shared = {
+                        str(key).casefold(): float(value or 0.0)
+                        for key, value in database.execute(
+                            "SELECT Id, InitialValue FROM _Template_ActorVariables"
+                        )
+                    }
+                    cache[db_path] = shared
+                self._geometry_actor_variable_initials = shared
             # Only ActorVariable instructions feed the cooldown operands, and
             # they come from talents: resolving them again (and copying the
             # ~2000 initial values) was a third of every miss.
@@ -8766,8 +8790,10 @@ class LocalCombatState:
                     "bulletlifetime",
                     "bulletvelocity",
                     "bulletimpactcount",
+                    "reproductioncount",
                     "skilldamage",
                     "skillhitdamage",
+                    "skillhitframe",
                     "skillrange",
                     "skillhitrange",
                     "skilltiming",
@@ -8800,7 +8826,8 @@ class LocalCombatState:
                     numeric_stack_count = (
                         1
                         if normalized_kind in {
-                            "bulletcount", "bulletimpactcount"
+                            "bulletcount", "bulletimpactcount",
+                            "reproductioncount",
                         }
                         else stack_count
                     )
@@ -8829,6 +8856,30 @@ class LocalCombatState:
                                 operation,
                                 numeric_stack_count,
                             )
+                        )
+                    elif normalized_kind == "reproductioncount":
+                        reproduction_count = max(
+                            0,
+                            round(
+                                self._apply_numeric_modifier(
+                                    reproduction_count,
+                                    amount,
+                                    operation,
+                                    numeric_stack_count,
+                                )
+                            ),
+                        )
+                    elif normalized_kind == "skillhitframe":
+                        hit_frame = max(
+                            0,
+                            round(
+                                self._apply_numeric_modifier(
+                                    hit_frame,
+                                    amount,
+                                    operation,
+                                    stack_count,
+                                )
+                            ),
                         )
                     elif normalized_kind in {
                         "skilldamage",
@@ -8896,14 +8947,25 @@ class LocalCombatState:
                         impact_count = max(impact_count, 0xFFFF)
                     continue
 
-                if normalized_kind == "skillsequence":
-                    if (
-                        len(arguments) >= 3
-                        and arguments[0].casefold() == "skillbulletid"
-                        and self._skill_scope_matches(
-                            geometry, (arguments[1],)
+                bullet_swap_target = None
+                if (
+                    normalized_kind == "skillsequence"
+                    and len(arguments) >= 3
+                    and arguments[0].casefold() == "skillbulletid"
+                    and self._skill_scope_matches(geometry, (arguments[1],))
+                ):
+                    bullet_swap_target = arguments[2]
+                elif (
+                    normalized_kind == "skillbulletid"
+                    and len(arguments) >= 2
+                    and self._skill_scope_matches(geometry, (arguments[0],))
+                ):
+                    bullet_swap_target = arguments[1]
+                if normalized_kind in ("skillsequence", "skillbulletid"):
+                    if bullet_swap_target is not None:
+                        bullet_swap_id = self._clean_modifier_token(
+                            bullet_swap_target
                         )
-                    ):
                         row = database.execute(
                             "SELECT BulletRadius, ImpactRadius, Velocity, "
                             "LifeTime, ImpactCount, ImpactChildSpawnCount, "
@@ -8912,9 +8974,10 @@ class LocalCombatState:
                             "BulletDeathLocationEffect, "
                             "BulletLocationEffectRate, "
                             "BulletLocationEffectStartDelay, "
-                            "COALESCE(StaticCollision, 0) "
+                            "COALESCE(StaticCollision, 0), "
+                            "COALESCE(ImpactChildSpawn, '') "
                             "FROM _Template_SkillBullet WHERE Id=? LIMIT 1",
-                            (self._clean_modifier_token(arguments[2]),),
+                            (bullet_swap_id,),
                         ).fetchone()
                         if row is not None:
                             start_offset = geometry.start_offset
@@ -8924,11 +8987,13 @@ class LocalCombatState:
                                 )
                             geometry = replace(
                                 geometry,
+                                bullet_id=bullet_swap_id,
                                 projectile_radius=max(0.0, float(row[0] or 0)),
                                 impact_radius=max(0.0, float(row[1] or 0)),
                                 target_search_radius=max(
                                     0.0, float(row[6] or 0)
                                 ),
+                                impact_child_spawn=str(row[14] or "").strip(),
                                 impact_child_spawn_count=max(
                                     0, int(row[5] or 0)
                                 ),
@@ -9109,6 +9174,7 @@ class LocalCombatState:
             geometry,
             attack_range=max(0.0, attack_range),
             hit_range=max(0.0, hit_range),
+            hit_frame=max(0, hit_frame),
             bullet_count=max(1, bullet_count),
             projectile_lifetime=lifetime,
             projectile_velocity=velocity,
@@ -9118,6 +9184,7 @@ class LocalCombatState:
                 else geometry.projectile_range
             ),
             impact_count=max(1, impact_count),
+            reproduction_count=max(0, reproduction_count),
             damage_modifier=max(0.0, damage_modifier),
             skill_timing_multiplier=max(0.01, timing_multiplier),
             cooldown_seconds=max(
@@ -11685,11 +11752,21 @@ class LocalCombatState:
         actors = tuple(actor_id for actor_id in self.living_actor_ids
                        if eligible_actor_ids is None or actor_id in eligible_actor_ids)
         # Rotate access to the bounded A* budget so low actor IDs cannot starve
-        # newly visible packs while refreshing their own paths.
+        # newly visible packs while refreshing their own paths. When a map has
+        # unusually dense packs (e.g. 500 stress-spawned monsters), also cap
+        # the movement slice per tick so combat.lock stays responsive.
+        max_actors_per_tick = 80
         if actors:
             cursor = self._route_actor_cursor % len(actors)
             actors = actors[cursor:] + actors[:cursor]
-            self._route_actor_cursor = (cursor + 2) % len(actors)
+            step_count = min(max_actors_per_tick, len(actors))
+            if len(actors) > max_actors_per_tick:
+                actors = actors[:max_actors_per_tick]
+                self._route_actor_cursor = (cursor + step_count) % max(
+                    1, len(self.living_actor_ids)
+                )
+            else:
+                self._route_actor_cursor = (cursor + 2) % len(actors)
         viewer_position = player_position
         for actor_id in actors:
             # Each actor's own target below (a viewer, or the monster a mind

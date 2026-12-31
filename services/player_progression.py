@@ -307,11 +307,56 @@ class PlayerProgressionService:
         monsters = tuple(monsters)
         if not monsters:
             return 0
-        if progression_queue.defer(
-            CharacterService._award_monster_kill_xp_now, s, monsters,
-            database_path=database_path, label="kill XP",
-            guard=progression_queue.same_map_instance(s),
-        ):
+        if progression_queue.active() is not None:
+            # Coalesce bursts of monster deaths (e.g. AoE / 500-mob pulls)
+            # into a single queued XP award per session so the progression
+            # worker never builds a 500-job backlog fighting flow_lock.
+            with s.flow_lock:
+                gen = int(s.gameplay_chase_generation)
+                pending = getattr(s, "_pending_kill_xp_monsters", None)
+                if pending is None or getattr(
+                    s, "_kill_xp_flush_generation", None
+                ) != gen:
+                    pending = []
+                    s._pending_kill_xp_monsters = pending
+                    s._kill_xp_flush_scheduled = False
+                    s._kill_xp_flush_generation = gen
+                pending.extend(monsters)
+                scheduled = bool(
+                    getattr(s, "_kill_xp_flush_scheduled", False)
+                )
+                if not scheduled:
+                    s._kill_xp_flush_scheduled = True
+            if not scheduled:
+                def _flush_kill_xp(session, *, database_path):
+                    with session.flow_lock:
+                        batch = tuple(
+                            getattr(session, "_pending_kill_xp_monsters", ())
+                        )
+                        if hasattr(session, "_pending_kill_xp_monsters"):
+                            session._pending_kill_xp_monsters.clear()
+                        session._kill_xp_flush_scheduled = False
+                    if not batch:
+                        return 0
+                    return CharacterService._award_monster_kill_xp_now(
+                        session, batch, database_path=database_path,
+                    )
+                if progression_queue.defer(
+                    _flush_kill_xp, s,
+                    database_path=database_path, label="kill XP",
+                    guard=progression_queue.same_map_instance(s),
+                ):
+                    return 0
+                with s.flow_lock:
+                    batch = tuple(
+                        getattr(s, "_pending_kill_xp_monsters", ())
+                    )
+                    if hasattr(s, "_pending_kill_xp_monsters"):
+                        s._pending_kill_xp_monsters.clear()
+                    s._kill_xp_flush_scheduled = False
+                return CharacterService._award_monster_kill_xp_now(
+                    s, batch, database_path=database_path,
+                )
             return 0
         return CharacterService._award_monster_kill_xp_now(
             s, monsters, database_path=database_path,

@@ -1893,7 +1893,7 @@ def _final_damage_reduction(
     total = 0.0
     for instruction in instructions:
         if instruction.modifier.kind.casefold() not in {
-            "itemriftforce", "finaldamagereduction",
+            "itemriftforce", "riftforce", "finaldamagereduction",
         }:
             continue
         amount = _resolved_range(instruction, variables)

@@ -68,6 +68,10 @@ CLASS_IDS = {
     "necro": 4,
 }
 CLASS_NAMES = {value: key for key, value in CLASS_IDS.items()}
+# Bitmask carried by CharacterSelectionCommand.header_field_e (+0x6c), stored
+# at [AccountManager + 0xb4] on the client. Bit 4 (0x10) unlocks Soulweaver
+# (class_id 4) in character selection and creation.
+ALL_UNLOCKED_CLASSES_MASK = sum(1 << cid for cid in CLASS_IDS.values())
 
 # Retail character ids visible in captures are input fixtures, not identities
 # owned by the localhost service.  Locally configured and newly created
@@ -382,10 +386,19 @@ class CharacterSelection:
     character_slots: int = 4
     header_flag: bool = False
     header_field_d: int = 0
-    header_field_e: int | None = 0
+    header_field_e: int | None = ALL_UNLOCKED_CLASSES_MASK
     locale: str = "EN"
     characters: list[CharacterRecord] = field(default_factory=list)
     equipment: list[EquipmentRecord] = field(default_factory=list)
+
+    @property
+    def unlocked_classes(self) -> int:
+        """Unlocked-class bitmask carried in header_field_e (bit 4 = necro)."""
+        return 0 if self.header_field_e is None else int(self.header_field_e)
+
+    @unlocked_classes.setter
+    def unlocked_classes(self, value: int) -> None:
+        self.header_field_e = int(value)
 
     @property
     def character_alteration_bookings(self) -> int:

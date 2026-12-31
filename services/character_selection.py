@@ -160,7 +160,12 @@ class CharacterSelectionService:
         # withheld -- an empty list sends the client into its placeholder
         # character state.
         empty_account = self._visible_character_ids(s) == ()
+        scoped_payload, scoped_bits = self._account_selection_payload(s)
         if empty_account:
+            # Send the empty 0x0087 header first so the client populates
+            # character_slots (+0xb0) and unlocked_classes (+0xb4, bit 4 =
+            # Soulweaver) before the editor opens.
+            self._send_tail_items(s, [(0x0087, scoped_payload, scoped_bits)])
             self._open_character_generation_editor(
                 s, reason="account has no characters"
             )
@@ -170,7 +175,6 @@ class CharacterSelectionService:
                 if item[0] in (0x010E, 0x010C)
             ]
         else:
-            scoped_payload, scoped_bits = self._account_selection_payload(s)
             tail = [
                 (item[0], scoped_payload, scoped_bits)
                 if item[0] == 0x0087
